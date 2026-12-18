@@ -1,0 +1,413 @@
+<title>MiniPLE Traccia C</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column (~68ch) like a lab notebook entry; data blocks break slightly wider. */
+:root {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --ink: #1b2230;
+  --muted: #5a6475;
+  --line: #d9dde5;
+  --accent: #2f55d4;
+  --accent-soft: #e6ecfc;
+  --ok: #1f7a4d;
+  --ok-soft: #e3f3ea;
+  --warn: #9a5b00;
+  --warn-soft: #fbefd9;
+  --no: #a23a3a;
+  --no-soft: #f7e3e3;
+  --seg-linear: #2f55d4;
+  --seg-attn: #d08a1f;
+  --seg-head: #7a8597;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11151c; --surface: #181e28; --ink: #e6e9ef; --muted: #9aa4b5; --line: #2b3444;
+    --accent: #7f9cff; --accent-soft: #1f2a48; --ok: #5fcf95; --ok-soft: #16302a;
+    --warn: #f0b75a; --warn-soft: #33281a; --no: #f08a8a; --no-soft: #3a2224;
+    --seg-linear: #7f9cff; --seg-attn: #f0b75a; --seg-head: #8a95a8;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11151c; --surface: #181e28; --ink: #e6e9ef; --muted: #9aa4b5; --line: #2b3444;
+  --accent: #7f9cff; --accent-soft: #1f2a48; --ok: #5fcf95; --ok-soft: #16302a;
+  --warn: #f0b75a; --warn-soft: #33281a; --no: #f08a8a; --no-soft: #3a2224;
+  --seg-linear: #7f9cff; --seg-attn: #f0b75a; --seg-head: #8a95a8;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--ink);
+  font-family: var(--font-body); font-size: 16px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+main { max-width: 760px; margin: 0 auto; padding-block: 40px 64px; display: grid; gap: 48px; }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.2; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(1.9rem, 4.5vw, 2.6rem); font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.45rem; font-weight: 600; }
+h3 { font-size: 1.08rem; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+section { display: grid; gap: 16px; }
+.eyebrow { font-family: var(--font-mono); font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.lede { font-size: 1.12rem; color: var(--ink); }
+.muted { color: var(--muted); }
+code, .mono { font-family: var(--font-mono); font-size: 0.88em; }
+code { background: var(--accent-soft); padding: 0.1em 0.35em; border-radius: 4px; }
+.num { font-variant-numeric: tabular-nums; }
+
+.header { display: grid; gap: 14px; }
+.target {
+  display: flex; flex-wrap: wrap; gap: 12px 28px; padding: 16px 18px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+}
+.target div { display: grid; gap: 2px; min-width: 0; }
+.target .k { font-size: 0.78rem; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }
+.target .v { font-family: var(--font-mono); font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+
+.already { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { font-family: var(--font-mono); font-size: 0.82rem; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); }
+.chip::before { content: "✓ "; color: var(--ok); }
+
+.findings { display: grid; gap: 12px; }
+.finding { display: grid; grid-template-columns: 5.5rem 1fr; gap: 12px; align-items: start; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.finding > div { min-width: 0; }
+.tag { font-family: var(--font-mono); font-size: 0.75rem; padding: 3px 8px; border-radius: 6px; text-align: center; font-weight: 500; }
+.tag.no { background: var(--no-soft); color: var(--no); }
+.tag.warn { background: var(--warn-soft); color: var(--warn); }
+.tag.info { background: var(--accent-soft); color: var(--accent); }
+.tag.ok { background: var(--ok-soft); color: var(--ok); }
+
+figure { margin: 0; display: grid; gap: 8px; }
+figcaption { font-size: 0.86rem; color: var(--muted); max-width: 68ch; }
+.chart { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
+.chart svg { display: block; width: 100%; min-width: 520px; height: auto; }
+.chart text { font-family: var(--font-mono); font-size: 11px; fill: var(--muted); }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .series { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; }
+.chart .dot { fill: var(--accent); }
+.chart .marker { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; }
+.chart .drop { stroke: var(--warn); stroke-width: 1.5; stroke-dasharray: 2 3; }
+.chart .drop-label { fill: var(--warn); }
+
+.flops { display: flex; height: 30px; border-radius: 6px; overflow: hidden; border: 1px solid var(--line); }
+.flops span { display: block; height: 100%; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 0.86rem; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+
+.callout { padding: 16px 18px; border-radius: 10px; background: var(--warn-soft); border: 1px solid var(--line); display: grid; gap: 6px; }
+.callout strong { color: var(--warn); }
+
+.hyps { display: grid; gap: 14px; }
+.hyp { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: grid; gap: 10px; }
+.hyp.main { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.hyp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
+.hyp-id { font-family: var(--font-mono); font-weight: 500; color: var(--accent); }
+.rank { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+dl { margin: 0; display: grid; grid-template-columns: 7.5rem 1fr; gap: 6px 14px; }
+dt { font-size: 0.84rem; color: var(--muted); padding-top: 2px; }
+dd { margin: 0; min-width: 0; }
+
+.rule { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.rule > div { padding: 14px 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); display: grid; gap: 6px; min-width: 0; }
+.rule .if { font-family: var(--font-mono); font-size: 0.82rem; color: var(--muted); }
+
+.rejected { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.rejected li { display: grid; grid-template-columns: 1fr; gap: 2px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.rejected li:last-child { border-bottom: 0; }
+.rejected b { font-weight: 600; }
+
+ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 10px; }
+ol.steps li { counter-increment: step; display: grid; grid-template-columns: 2.2rem 1fr; gap: 12px; align-items: start; }
+ol.steps li::before { content: counter(step); font-family: var(--font-mono); font-weight: 500; width: 2rem; height: 2rem; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+ol.steps li > div { min-width: 0; padding-top: 3px; }
+
+.roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.role { padding: 16px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); display: grid; gap: 6px; align-content: start; }
+.role .who { font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+
+.summary { padding: 20px; border-radius: 12px; background: var(--accent-soft); display: grid; gap: 8px; }
+.summary p { font-size: 1.05rem; }
+footer { font-size: 0.85rem; color: var(--muted); display: grid; gap: 4px; }
+
+@media (max-width: 520px) {
+  .finding { grid-template-columns: 1fr; }
+  .finding .tag { justify-self: start; }
+  dl { grid-template-columns: 1fr; gap: 2px; }
+  dd { margin-bottom: 8px; }
+}
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+
+<main>
+  <header class="header">
+    <div class="eyebrow">MiniPLE Challenge · piano di gruppo · aggiornato il 25/11/2026</div>
+    <h1>Traccia C: arrivare al target prima, su una sola 3090</h1>
+    <p class="lede">Dobbiamo far raggiungere al modello la stessa qualità del riferimento in meno tempo reale. Il cronometro conta tutto: dal lancio del programma al salvataggio del checkpoint che raggiunge il target, compilazione, validazioni e salvataggi compresi.</p>
+    <div class="target">
+      <div><span class="k">Target CE di validazione</span><span class="v">≤ 3,0081611946</span></div>
+      <div><span class="k">Tetto di token</span><span class="v num">2.999.910.400</span></div>
+      <div><span class="k">Update</span><span class="v num">18.310 × 163.840</span></div>
+      <div><span class="k">Riferimento storico</span><span class="v">≈ 11 h</span></div>
+    </div>
+  </header>
+
+  <section>
+    <div class="eyebrow">Punto di partenza</div>
+    <h2>Il codice è già molto ottimizzato</h2>
+    <p>Le accelerazioni "da manuale" ci sono già tutte. Non possiamo proporre di aggiungere FlashAttention: c'è già.</p>
+    <div class="already">
+      <span class="chip">FlashAttention-2 + sinks</span>
+      <span class="chip">torch.compile max-autotune</span>
+      <span class="chip">Liger linear + CE fusa</span>
+      <span class="chip">BF16</span>
+      <span class="chip">Muon compilato</span>
+      <span class="chip">AdamW fuso</span>
+    </div>
+    <p class="muted">Due cose però mancano: i CUDA graphs sono disattivati (<code>max-autotune-no-cudagraphs</code>) e la validazione gira senza compilazione.</p>
+  </section>
+
+  <section>
+    <div class="eyebrow">Misure già fatte, senza GPU</div>
+    <h2>Prima misuriamo, poi ottimizziamo</h2>
+    <div class="findings">
+      <div class="finding">
+        <span class="tag no">scartata</span>
+        <div><b>La costruzione dei candidati sulla CPU non rallenta nulla.</b> Misurata su token reali: <span class="mono num">≈ 0,2 ms</span> per microbatch, contro circa mezzo secondo di lavoro della GPU.</div>
+      </div>
+      <div class="finding">
+        <span class="tag info">calcolo</span>
+        <div><b>L'attenzione pesa poco.</b> È circa il <span class="num">7–8%</span> del calcolo e Muon circa l'<span class="num">1%</span>. Anche rendendoli istantanei guadagneremmo pochissimo (legge di Amdahl).</div>
+      </div>
+      <div class="finding">
+        <span class="tag warn">macchina</span>
+        <div><b>Il calo di velocità storico non dipende dai dati.</b> Arriva verso l'update 7.000, quando i dati sono ancora solo L2. È probabilmente la macchina: per questo misureremo tutto sulla stessa 3090, con il monitor della GPU acceso.</div>
+      </div>
+      <div class="finding">
+        <span class="tag info">stima</span>
+        <div><b>La GPU potrebbe essere già sfruttata molto.</b> Il training calcola circa <span class="mono num">600 MFLOP</span> per token. A circa 84.700 token/s fanno circa <span class="mono num">51 TFLOP/s</span> effettivi. Per la MFU (la quota della potenza di picco usata davvero, definita nel paper di PaLM) servono il picco BF16 della 3090 dalla documentazione NVIDIA e la conferma del modello di GPU della run storica. Se la MFU è alta, i guadagni da "tempi morti" sono piccoli.</div>
+      </div>
+    </div>
+
+    <figure>
+      <div class="chart" role="img" aria-label="Token al secondo della run storica ogni 1000 update: circa 84.700 fino all'update 7.000, poi circa 79.000, circa 74.700 dopo il cambio di miscela e circa 70.000 nel cooldown.">
+        <svg viewBox="0 0 640 236" xmlns="http://www.w3.org/2000/svg">
+          <g>
+            <line class="grid" x1="56" x2="620" y1="196" y2="196"/>
+            <line class="grid" x1="56" x2="620" y1="161.6" y2="161.6"/>
+            <line class="grid" x1="56" x2="620" y1="127.2" y2="127.2"/>
+            <line class="grid" x1="56" x2="620" y1="92.8" y2="92.8"/>
+            <line class="grid" x1="56" x2="620" y1="58.4" y2="58.4"/>
+            <line class="grid" x1="56" x2="620" y1="24" y2="24"/>
+            <text x="48" y="200" text-anchor="end">65k</text>
+            <text x="48" y="165.6" text-anchor="end">70k</text>
+            <text x="48" y="131.2" text-anchor="end">75k</text>
+            <text x="48" y="96.8" text-anchor="end">80k</text>
+            <text x="48" y="62.4" text-anchor="end">85k</text>
+            <text x="48" y="28" text-anchor="end">90k</text>
+          </g>
+          <g>
+            <text x="56" y="214" text-anchor="middle">0</text>
+            <text x="210" y="214" text-anchor="middle">5.000</text>
+            <text x="364" y="214" text-anchor="middle">10.000</text>
+            <text x="518" y="214" text-anchor="middle">15.000</text>
+            <text x="612" y="214" text-anchor="end">18.310</text>
+            <text x="338" y="230" text-anchor="middle">update</text>
+          </g>
+          <line class="marker" x1="338" x2="338" y1="24" y2="196"/>
+          <text x="342" y="38">miscela</text>
+          <line class="marker" x1="450.8" x2="450.8" y1="24" y2="196"/>
+          <text x="455" y="38">cooldown</text>
+          <line class="drop" x1="271.6" x2="271.6" y1="24" y2="196"/>
+          <text class="drop-label" x="267" y="38" text-anchor="end">calo (ancora L2)</text>
+          <polyline class="series" points="71.4,57.4 102.2,59.6 133.0,59.7 163.8,60.0 194.6,60.2 225.4,60.7 256.2,61.0 287.0,94.2 317.8,98.8 348.6,103.3 379.4,128.8 410.2,129.2 441.0,142.5 471.8,146.7 502.6,163.5 533.4,161.4 564.2,162.3 595.0,146.9 615.2,164.7"/>
+          <circle class="dot" cx="615.2" cy="164.7" r="3.5"/>
+        </svg>
+      </div>
+      <figcaption>Token al secondo della run storica da 3B, mediana per blocchi da 1.000 update (<code>baselines/3b/metrics.jsonl</code>). La scala verticale parte da 65k per rendere visibili le differenze.</figcaption>
+    </figure>
+
+    <figure>
+      <div class="flops" role="img" aria-label="Calcolo per token: strati lineari 86%, attenzione 7,5%, testa sul vocabolario 6,5%">
+        <span style="width:85.9%; background: var(--seg-linear)"></span>
+        <span style="width:7.5%; background: var(--seg-attn)"></span>
+        <span style="width:6.6%; background: var(--seg-head)"></span>
+      </div>
+      <div class="legend">
+        <span><i style="background: var(--seg-linear)"></i>Strati lineari ≈171 MFLOP</span>
+        <span><i style="background: var(--seg-attn)"></i>Attenzione ≈15 MFLOP</span>
+        <span><i style="background: var(--seg-head)"></i>Testa (sampled) ≈13 MFLOP</span>
+      </div>
+      <figcaption>Stima a mano del forward per token. Con il vocabolario completo (cooldown) la testa sale a circa 42 MFLOP, ed è per questo che l'ultimo 30% della run è più lento.</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <div class="callout">
+      <strong>Vincolo delicato: il margine sul target è minuscolo</strong>
+      <p>Il riferimento arriva a 3,00816 esattamente all'ultimo update (all'update 18.250 era ancora a 3,00845). Se cambiamo anche di poco i calcoli rischiamo di mancare il target. Puntiamo quindi su modifiche che fanno gli stessi calcoli con meno tempi morti.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">Ipotesi</div>
+    <h2>Cosa proviamo</h2>
+    <p>Le ipotesi sono di due tipi. <b>Velocità per update</b> (H1, H6, H2, H3): stessi calcoli, meno tempo per ogni passo. <b>Convergenza</b> (H4): il modello arriva al target con meno passi. Si provano separatamente, ognuna con la sua ablazione.</p>
+    <div class="hyps">
+      <article class="hyp main">
+        <div class="hyp-head"><span class="hyp-id">H4</span><h3>Cooldown con forma 1−√ invece che lineare</h3><span class="rank">convergenza · la più promettente</span></div>
+        <dl>
+          <dt>Fonte</dt>
+          <dd>Hägele et al. 2024 (arXiv:2405.18392 v3, NeurIPS 2024). Con LR costante più cooldown, la forma 1−√ batte sempre la discesa lineare. Le loro prove sono a 124–210M parametri, molto vicine alla nostra scala.</dd>
+          <dt>Modifica</dt>
+          <dd>Solo la forma con cui il LR scende (<code>--decay-shape 1-sqrt</code>, già nel codice). Inizio e durata del cooldown non cambiano, quindi i cambi di miscela e di loss restano dove sono.</dd>
+          <dt>Previsione</dt>
+          <dd>Il target arriva a una validazione prima dell'ultima, e la CE finale è più bassa. Sarebbe l'unico modo di avere margine sul target.</dd>
+          <dt>Test economico</dt>
+          <dd>Rami di solo cooldown dal checkpoint <code>stage1_end.pt</code> della run di riferimento, circa 3,5 ore ciascuno. Se il risultato è positivo, una run completa senza interruzioni per il tempo ufficiale.</dd>
+          <dt>Ablazione</dt>
+          <dd>La forma opposta, 1−quadrato, che tiene il LR alto più a lungo: deve arrivare più tardi.</dd>
+        </dl>
+      </article>
+      <article class="hyp">
+        <div class="hyp-head"><span class="hyp-id">H1</span><h3>Togliere le interruzioni del grafo e accendere i CUDA graphs</h3><span class="rank">velocità · da confermare col profiling</span></div>
+        <dl>
+          <dt>Meccanismo</dt>
+          <dd>L'attenzione con le sinks e la loss Liger sono scritte in un modo che <code>torch.compile</code> probabilmente non riesce a leggere, quindi il grafo si spezza in ognuno dei 18 layer. Registrandole come operazioni personalizzate il compilatore vede il modello intero e possiamo accendere i CUDA graphs: la GPU riceve tutta la sequenza di operazioni in un colpo, senza pause.</dd>
+          <dt>Previsione</dt>
+          <dd>Qualche % di velocità in più, con loss identiche.</dd>
+          <dt>La scartiamo se</dt>
+          <dd>Le interruzioni sono poche, la GPU non ha buchi nella traccia, o il guadagno è sotto circa l'1%.</dd>
+          <dt>Ablazione</dt>
+          <dd>Solo le operazioni personalizzate, oppure solo i CUDA graphs.</dd>
+          <dt>Attenzione</dt>
+          <dd>Secondo il blog di PyTorch, i CUDA graphs aiutano molto con batch piccoli (×1,70) e poco con batch grandi (×1,12 su BERT). Il nostro microbatch è grande, quindi l'aspettativa è più bassa.</dd>
+        </dl>
+      </article>
+      <article class="hyp">
+        <div class="hyp-head"><span class="hyp-id">H6</span><h3>Il backend più veloce per la loss</h3><span class="rank">velocità · decide un benchmark</span></div>
+        <dl>
+          <dt>Fonte</dt>
+          <dd>Cut Cross-Entropy (Wijmans et al., arXiv:2411.09009 v2, ICLR 2025). Con un vocabolario grande Liger è risultato il più lento: 304 ms contro 143–145 ms.</dd>
+          <dt>Modifica</dt>
+          <dd>Nessun codice nuovo: il progetto ha già tre backend (<code>liger</code>, <code>torch</code>, <code>chunked</code>). Li misuriamo con le nostre dimensioni.</dd>
+          <dt>Atteso</dt>
+          <dd>Al massimo la quota della loss sul calcolo: circa 6,5% con i candidati, circa 18% nel cooldown a vocabolario completo.</dd>
+        </dl>
+      </article>
+      <article class="hyp">
+        <div class="hyp-head"><span class="hyp-id">H2</span><h3>Il costo di max-autotune</h3><span class="rank">alternativa</span></div>
+        <dl>
+          <dt>Meccanismo</dt>
+          <dd>All'inizio <code>max-autotune</code> prova molte varianti dei kernel, e quel tempo conta nel nostro cronometro. Una modalità più semplice potrebbe arrivare prima al traguardo.</dd>
+          <dt>Rischio</dt>
+          <dd>Kernel diversi cambiano un po' i calcoli, e il margine sul target è minimo.</dd>
+        </dl>
+      </article>
+      <article class="hyp">
+        <div class="hyp-head"><span class="hyp-id">H3</span><h3>Salvataggi dei checkpoint in background</h3><span class="rank">secondaria</span></div>
+        <dl>
+          <dt>Meccanismo</dt>
+          <dd>Circa 22 salvataggi da 1,4 GB oggi bloccano il training. Si possono scrivere su disco in un thread separato, con il disegno a due fasi di CheckFreq (USENIX FAST 2021): copia veloce, poi scrittura.</dd>
+          <dt>Atteso</dt>
+          <dd>Guadagno piccolo (probabilmente sotto l'1%), calcoli identici, codice semplice.</dd>
+        </dl>
+      </article>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">Regola decisa prima di vedere i risultati</div>
+    <h2>Come decidiamo</h2>
+    <p>In una sessione di circa 2 ore sulla 3090 facciamo: profiling (interruzioni del grafo, buchi della GPU), calcolo della MFU e benchmark dei backend della loss. I rami di H4 partono appena la run di riferimento supera l'update 12.817.</p>
+    <div class="rule">
+      <div><span class="if">se: molte interruzioni + buchi nella GPU</span><b>Si fa H1</b><span class="muted">H3 eventualmente dopo, come modifica separata con la sua ablazione.</span></div>
+      <div><span class="if">se: GPU già sempre piena o MFU alta</span><b>H1 cade</b><span class="muted">Passiamo a H2 se la compilazione pesa davvero, altrimenti risultato negativo ben spiegato.</span></div>
+      <div><span class="if">se: un backend della loss è nettamente più veloce</span><b>Si fa H6</b><span class="muted">Con verifica che le loss restino equivalenti. Altrimenti: "Liger è il più veloce per noi", misurato.</span></div>
+      <div><span class="if">se: 1−√ arriva prima e 1−quadrato dopo</span><b>Conferma di H4</b><span class="muted">Una run completa senza interruzioni. Altrimenti H4 negativa o inconcludente, con le curve dei rami.</span></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">Già scartate, con il motivo</div>
+    <h2>Idee che non conviene inseguire</h2>
+    <ul class="rejected">
+      <li><b>Accelerare i candidati del sampled softmax</b><span class="muted">0,2 ms per microbatch: niente da guadagnare.</span></li>
+      <li><b>Nuovi kernel di attenzione o FlashAttention-3</b><span class="muted">L'attenzione è circa il 7–8% del calcolo, è già FA2, e FA3 richiede GPU Hopper.</span></li>
+      <li><b>Ottimizzare Muon</b><span class="muted">Circa l'1% del calcolo, già compilato e raggruppato per forma.</span></li>
+      <li><b>Allungare il sampled softmax nel cooldown</b><span class="muted">Cambia l'obiettivo e la convergenza, con un margine sul target di 0,0003.</span></li>
+      <li><b>Cambiare la geometria del microbatch</b><span class="muted">Cambia l'ordine dei dati: diventerebbe un esperimento sui dati, non sulla velocità.</span></li>
+      <li><b>Aumentare il batch</b><span class="muted">Su una sola GPU il tempo dipende dai token, non dai passi. Il nostro batch è probabilmente sotto il "batch critico" (McCandlish et al. 2018; Zhang et al. 2024), quindi è già efficiente.</span></li>
+      <li><b>Sequenze corte all'inizio (sequence length warmup)</b><span class="muted">Li, Zhang &amp; He 2022: il guadagno nasce dalla stabilità con batch grandi. Da noi il costo per token dipende poco dalla lunghezza, e servirebbero ricompilazioni e token scartati.</span></li>
+      <li><b>Multi-token prediction</b><span class="muted">A 167M Soft-MTP peggiora la perplexity next-token (15,95 contro 15,23) e costa circa il 21–26% in più per token. Anche Gloeckle et al. 2024: i modelli piccoli peggiorano.</span></li>
+    </ul>
+  </section>
+
+  <section>
+    <div class="eyebrow">Già pronto nel codice</div>
+    <h2>La strumentazione per misurare bene</h2>
+    <ul class="rejected">
+      <li><b>Cronometro dal lancio del processo</b><span class="muted">E un secondo cronometro dal primo passo di training.</span></li>
+      <li><b>Checkpoint automatico al target</b><span class="muted"><code>target.pt</code> alla prima validazione programmata con CE ≤ 3,00816.</span></li>
+      <li><b>Registro dell'ambiente</b><span class="muted">GPU, driver, versioni del software, stato della cache di compilazione (sempre fredda nelle run nuove).</span></li>
+      <li><b>Script di profiling con un comando</b><span class="muted"><code>bash scripts/profile.sh</code>: 300 update, profiler, interruzioni del grafo, monitor della GPU.</span></li>
+      <li><b>Forma del cooldown (per H4)</b><span class="muted"><code>--decay-shape linear | 1-sqrt | 1-square</code>. Il cambio di forma è permesso solo ripartendo dall'inizio del cooldown.</span></li>
+    </ul>
+    <p class="muted">Tutto è testato sul computer, ma non ancora su una GPU vera.</p>
+  </section>
+
+  <section>
+    <div class="eyebrow">Sequenza</div>
+    <h2>Prossimi passi</h2>
+    <ol class="steps">
+      <li><div><b>Pilot locale</b> (opzionale, gratis): sulla 3070 Ti con Linux in WSL2 contiamo le interruzioni del grafo e guardiamo i buchi della GPU. Non vale come risultato, ma ci dice subito se H1 regge.</div></li>
+      <li><div><b>Noleggio della 3090</b> (Vast.ai o Runpod), sempre la stessa macchina per tutti i giorni di run. Budget da decidere: circa 35 ore di GPU in totale, cioè qualche decina di euro.</div></li>
+      <li><div><b>Setup e misure sulla 3090</b> (circa 2 ore): installazione, ricostruzione dei dati, test, profiling ufficiale, MFU e benchmark dei backend della loss.</div></li>
+      <li><div><b>Run di riferimento completa</b> (circa 11 ore): ci dà il tempo di confronto, ci dice se il riferimento raggiunge il target sui nostri dati e salva <code>stage1_end.pt</code> per H4. Se non raggiunge il target ci fermiamo e chiediamo al professore.</div></li>
+      <li><div><b>Rami di H4</b> (circa 3,5 ore l'uno): 1−√, 1−quadrato e un lineare ripetuto per misurare il rumore. Intanto si implementa H1 o H6, se le misure le hanno confermate, con la verifica che le loss restino identiche.</div></li>
+      <li><div><b>Una sola run completa del candidato migliore</b> (circa 11 ore), sulla stessa macchina e con le stesse condizioni. Le ablazioni di velocità si fanno con test brevi.</div></li>
+      <li><div><b>Report</b>: tutto, compresi i tentativi falliti e le idee scartate con il loro motivo.</div></li>
+    </ol>
+  </section>
+
+  <section>
+    <div class="eyebrow">Proposta di divisione</div>
+    <h2>Chi fa cosa</h2>
+    <div class="roles">
+      <div class="role"><span class="who">Infrastruttura</span><b>GPU e run</b><span class="muted">Noleggio, installazione, dati, lancio e monitoraggio delle run.</span></div>
+      <div class="role"><span class="who">Codice</span><b>Modifica e test</b><span class="muted">H1 o H6 se confermate, test di equivalenza delle loss, eventuali salvataggi asincroni (H3).</span></div>
+      <div class="role"><span class="who">Analisi</span><b>Misure e report</b><span class="muted">Profiling, log, registro degli esperimenti, grafici, report.</span></div>
+    </div>
+    <p class="muted">L'orale dobbiamo saperlo difendere tutti e tre.</p>
+  </section>
+
+  <section>
+    <div class="eyebrow">Letture già fatte</div>
+    <h2>Paper su cui ci basiamo</h2>
+    <ul class="rejected">
+      <li><b>Hägele et al. 2024</b><span class="muted">Forme e durata del cooldown → H4. arXiv:2405.18392 v3.</span></li>
+      <li><b>Wijmans et al. 2024 (Cut Cross-Entropy)</b><span class="muted">Velocità delle loss su vocabolari grandi → H6. arXiv:2411.09009 v2.</span></li>
+      <li><b>Chowdhery et al. 2022 (PaLM)</b><span class="muted">Definizione della MFU: 6N + 12·L·H·Q·T FLOP per token. arXiv:2204.02311 v5.</span></li>
+      <li><b>FlashAttention 1 e 2, PyTorch 2, blog sui CUDA graphs</b><span class="muted">Dove va il tempo, interruzioni del grafo → H1.</span></li>
+      <li><b>CheckFreq (FAST 2021)</b><span class="muted">Checkpoint a due fasi → H3 (letto solo l'abstract).</span></li>
+      <li><b>McCandlish 2018, Zhang 2024, Li 2022, Soft-MTP 2026, Gloeckle 2024</b><span class="muted">Motivazioni per scartare batch più grande, sequence length warmup e MTP.</span></li>
+    </ul>
+    <p class="muted">Alcuni numeri sono stati letti solo da un riassunto del paper: vanno verificati nel PDF prima di citarli nel report.</p>
+  </section>
+
+  <section class="summary">
+    <h2>In una frase</h2>
+    <p>Non indoviniamo, misuriamo: puntiamo su modifiche che non cambiano i calcoli, e abbiamo già deciso in anticipo come interpretare i risultati.</p>
+  </section>
+
+  <footer>
+    <span>Dettagli completi nella repo: <code>proposal/PROPOSAL.md</code> (proposta) e <code>proposal/INSTRUMENTATION.md</code> (strumentazione).</span>
+    <span>Le stime di calcolo sono fatte a mano; le misure sulla 3090 non sono ancora state fatte.</span>
+  </footer>
+</main>

@@ -1,0 +1,224 @@
+<title>Traccia C, 28 novembre</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@500;700&display=swap">
+<style>
+/* Layout: una colonna di lettura (≈ 70 caratteri) con tabelle a scorrimento; stato delle ipotesi come pillole */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --fg: #1b2230;
+  --muted: #5b6577;
+  --line: #dde2ea;
+  --accent: #2f5bd3;
+  --ok: #1f7a4a;
+  --ok-bg: #e3f4ea;
+  --no: #a3382f;
+  --no-bg: #fbe7e4;
+  --wait: #8a5a00;
+  --wait-bg: #fcf0d6;
+  --code-bg: #eef1f6;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12161d; --surface: #1a2029; --fg: #e4e8ef; --muted: #9aa5b6; --line: #2c3442;
+    --accent: #8aa8ff; --ok: #6fd39c; --ok-bg: #173325; --no: #ff9a8f; --no-bg: #3a1d1a;
+    --wait: #f2c46b; --wait-bg: #3a2e12; --code-bg: #222a36; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12161d; --surface: #1a2029; --fg: #e4e8ef; --muted: #9aa5b6; --line: #2c3442;
+  --accent: #8aa8ff; --ok: #6fd39c; --ok-bg: #173325; --no: #ff9a8f; --no-bg: #3a1d1a;
+  --wait: #f2c46b; --wait-bg: #3a2e12; --code-bg: #222a36; color-scheme: dark;
+}
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--font-body);
+  font-size: 16px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+main { max-width: 760px; margin: 0 auto; padding-block: 40px 64px; display: flex; flex-direction: column; gap: 36px; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 1.2; margin: 0; }
+h1 { font-size: 2rem; }
+h2 { font-size: 1.35rem; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.05rem; margin-top: 8px; }
+p, ul, ol { margin: 0; }
+section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+ul, ol { padding-left: 1.3em; display: flex; flex-direction: column; gap: 6px; }
+.eyebrow { font-family: var(--font-mono); font-size: .8rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.lead { font-size: 1.08rem; color: var(--muted); }
+code { font-family: var(--font-mono); font-size: .88em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.box { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; }
+.tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+th { font-weight: 600; color: var(--muted); font-size: .82rem; letter-spacing: .03em; text-transform: uppercase; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pill { display: inline-block; font-size: .78rem; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+.pill.ok { color: var(--ok); background: var(--ok-bg); }
+.pill.no { color: var(--no); background: var(--no-bg); }
+.pill.wait { color: var(--wait); background: var(--wait-bg); }
+.note { font-size: .9rem; color: var(--muted); }
+.timeline { list-style: none; padding: 0; gap: 10px; }
+.timeline li { display: grid; grid-template-columns: 5.2em 1fr; gap: 12px; }
+.timeline .t { font-family: var(--font-mono); font-size: .88rem; color: var(--accent); font-variant-numeric: tabular-nums; padding-top: 2px; }
+a { color: var(--accent); }
+@media (max-width: 480px) { h1 { font-size: 1.6rem; } .timeline li { grid-template-columns: 1fr; gap: 2px; } }
+</style>
+
+<main>
+  <header style="display:flex;flex-direction:column;gap:10px">
+    <p class="eyebrow">MiniPLE · Traccia C · 28–29/11/2026 · aggiornato con i risultati della run lunga</p>
+    <h1>Prima giornata sulla RTX 3090</h1>
+    <p class="lead">Abbiamo portato il progetto su una RTX 3090 a noleggio, chiuso tre ipotesi con misure vere e completato la run lunga (reference + due rami H4). Risultato principale: <b>sul nostro corpus nemmeno la ricetta originale raggiunge il target</b>. Tutti i numeri qui vengono dai log; il dettaglio è in <code>proposal/DIARIO.md</code>.</p>
+  </header>
+
+  <section>
+    <h2>Risultati della run lunga</h2>
+    <p class="note">Reference 19:01 → 05:12, ramo 1−√ → 08:35, ramo 1−square → 11:59 (ora italiana), poi stop automatico. Log in <code>runs/3090_h4/</code>.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="num">Update</th><th class="num">Run storica</th><th class="num">Nostra reference</th><th class="num">1−√</th><th class="num">1−square</th></tr></thead>
+        <tbody>
+          <tr><td class="num">13.000</td><td class="num">3,1628</td><td class="num">3,1618</td><td class="num">3,1482</td><td class="num">3,1645</td></tr>
+          <tr><td class="num">15.000</td><td class="num">3,1068</td><td class="num">3,1051</td><td class="num"><b>3,0718</b></td><td class="num">3,1381</td></tr>
+          <tr><td class="num">17.000</td><td class="num">3,0398</td><td class="num">3,0404</td><td class="num"><b>3,0258</b></td><td class="num">3,0673</td></tr>
+          <tr><td class="num">18.000</td><td class="num">3,0125</td><td class="num">3,0148</td><td class="num">3,0117</td><td class="num">3,0251</td></tr>
+          <tr><td class="num"><b>18.310 (fine)</b></td><td class="num">3,0082</td><td class="num">3,0103</td><td class="num">3,0094</td><td class="num">3,0161</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">CE di validazione (più bassa è meglio). Target: ≤ 3,00816.</p>
+    <ul>
+      <li><b>Nessuna run raggiunge il target, nemmeno la reference.</b> La nostra reference segue la curva storica entro ±0,005 per tutta la run, ma finisce 0,002 sopra. La causa più probabile è il corpus ricostruito, che non è identico byte per byte a quello storico (lo prevede il protocollo). Per il protocollo il risultato è "non raggiunto": il quasi-arrivo non si arrotonda.</li>
+      <li><b>H4 1−√:</b> molto avanti durante il cooldown (fino a −0,034), ma alla fine il vantaggio si riduce a −0,0008, probabilmente dentro il rumore. Non arriva al target.</li>
+      <li><b>H4 1−square:</b> perde (+0,006). È il contrario di quanto visto in locale, a conferma che la 3070 non prediceva la 3090.</li>
+      <li><b>Tempo:</b> reference 36.613 s fino alla validazione finale (≈10,2 h), contro 39.633 s della run storica. È merito della macchina, non nostro: quella run è la ricetta invariata. Per Track C conta solo il confronto candidato contro reference sulla stessa GPU.</li>
+      <li><b>Costo:</b> la run lunga è costata ≈4 $.</li>
+    </ul>
+    <div class="box">
+      <b>Cosa cambia per il progetto</b>
+      <p>Il problema non è più "arrivare prima" ma <b>arrivare al target</b>: ogni candidato deve finire almeno ≈0,002 sotto la nostra reference. Servono idee che abbassano la loss <i>finale</i>, non solo la velocità. Se un'idea ci riesce, per Track C il confronto diventa "raggiunto" contro "non raggiunto".</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Aggiornamento 30/11: H8, cooldown più lungo</h2>
+    <p>Idea (Schaipp et al. + Hägele et al.): far partire la discesa del learning rate all'update 9.155 invece che a 12.817, senza cambiare dati, token o velocità. Il nostro simulatore (<code>scripts/simulate_schedule.py</code>) prevedeva −0,0040 sulla CE finale. Ramo da <code>mix_start.pt</code> sulla 3090, ≈5,4 h.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="num">Update</th><th class="num">Reference</th><th class="num">H8</th><th class="num">Δ</th></tr></thead>
+        <tbody>
+          <tr><td class="num">13.000</td><td class="num">3,1618</td><td class="num">3,1109</td><td class="num">−0,0509</td></tr>
+          <tr><td class="num">17.000</td><td class="num">3,0404</td><td class="num">3,0274</td><td class="num">−0,0130</td></tr>
+          <tr><td class="num"><b>18.310 (fine)</b></td><td class="num">3,0103</td><td class="num"><b>3,0086</b></td><td class="num">−0,0017</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><b>Prima modifica che abbassa davvero la CE finale</b> sulla 3090, senza perdere velocità, ed è avanti in tutte le valutazioni.</li>
+      <li><b>Target non raggiunto per 0,0004</b> (3,00816): il protocollo non permette di arrotondare. Per la regola fissata prima della run, il risultato è "non conclusivo, parzialmente positivo".</li>
+      <li>Il simulatore prevede bene la forma delle curve, ma sopravvaluta i guadagni finali di ≈2–2,5×.</li>
+      <li><b>Prossimo passo:</b> combinare H8 con una seconda leva indipendente, H7 (batch che cresce all'inizio) o un β2 più alto nel cooldown, e misurare il rumore tra seed sulla 3090.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Aggiornamento 30/11 sera: H8 + β2 = 0,999 → target raggiunto</h2>
+    <p>Idea (Dremov et al., TMLR 2025): durante il cooldown il β2 di AdamW più alto (0,999 invece di 0,95) migliora la loss finale. Lo applichiamo solo al gruppo AdamW (embedding, norme, sink); Muon resta invariato. Stesso ramo di H8, da <code>mix_start.pt</code> sulla 3090, ≈5,4 h. Cambia solo β2.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="num">Update</th><th class="num">Reference</th><th class="num">H8</th><th class="num">H8 + β2</th><th class="num">Δ rispetto a H8</th></tr></thead>
+        <tbody>
+          <tr><td class="num">9.250</td><td class="num">3,2567</td><td class="num">3,2559</td><td class="num">3,2617</td><td class="num">+0,0058</td></tr>
+          <tr><td class="num">13.000</td><td class="num">3,1618</td><td class="num">3,1109</td><td class="num">3,1057</td><td class="num">−0,0052</td></tr>
+          <tr><td class="num">17.000</td><td class="num">3,0404</td><td class="num">3,0274</td><td class="num">3,0228</td><td class="num">−0,0046</td></tr>
+          <tr><td class="num"><b>18.000</b></td><td class="num">3,0148</td><td class="num">3,0114</td><td class="num"><b>3,0062 ✓</b></td><td class="num">−0,0052</td></tr>
+          <tr><td class="num"><b>18.310 (fine)</b></td><td class="num">3,0103</td><td class="num">3,0086</td><td class="num"><b>3,0032</b></td><td class="num">−0,0054</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><b>Primo risultato che raggiunge il target</b> (3,00816): all'update 18.000, con CE finale 3,0032, cioè 0,005 sotto il target. Il margine è ampio, nessun arrotondamento in gioco.</li>
+      <li>Subito dopo il cambio di β2 è un po' dietro (è un transitorio), poi avanti a tutte le validazioni da 11.000. Alla fine il vantaggio cresce invece di sparire.</li>
+      <li>Nessun costo di velocità: stessi tok/s di H8.</li>
+      <li><b>Attenzione:</b> è un ramo, quindi il suo tempo non vale per la Traccia C. C'è un solo seed, e il rumore tra seed sulla 3090 non è ancora misurato.</li>
+      <li><b>Per la regola fissata prima della run:</b> si fa la <b>run di conferma completa e ininterrotta</b> (H8 + β2 da zero, ≈10 h, ≈2,3 $). È quella che dà il tempo al target per la Traccia C.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Stato delle ipotesi</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Ipotesi</th><th>Stato</th><th>Cosa abbiamo misurato</th></tr></thead>
+        <tbody>
+          <tr><td><b>H6</b> · backend della loss più veloce</td><td><span class="pill no">chiusa, negativa</span></td><td>Sulla 3090 Liger (il default) è 1,34–1,44× più veloce delle alternative. Si tiene Liger.</td></tr>
+          <tr><td><b>H2</b> · modalità di compilazione</td><td><span class="pill no">negativa</span></td><td>La ricetta (<code>max-autotune-no-cudagraphs</code>) compila ≈5,5 min in più di <code>default</code> ma fa step ≈5% più veloci: saldo ≈ +24 min a favore della ricetta.</td></tr>
+          <tr><td><b>H3</b> · checkpoint asincroni</td><td><span class="pill no">negativa</span></td><td>Un salvataggio costa 2,6 s: in tutta la run ≈1 min su ≈11 h (≈0,15%).</td></tr>
+          <tr><td><b>H1</b> · CUDA graphs</td><td><span class="pill wait">in pausa</span></td><td>Microbenchmark: step −2,6%. Nel training vero falliscono (accumulo dei gradienti + embedding condivisa). Il guadagno è sotto il rumore tra run (≈4%).</td></tr>
+          <tr><td><b>H4</b> · forma del cooldown</td><td><span class="pill no">negativa da sola</span></td><td>Sulla 3090 1−√ è molto avanti durante il cooldown, ma finisce solo −0,0008 sotto la reference e non raggiunge il target. 1−square perde (+0,006).</td></tr>
+          <tr><td><b>H8</b> · cooldown più lungo</td><td><span class="pill wait">parz. positiva</span></td><td>Finale −0,0017 rispetto alla reference; target mancato per 0,0004.</td></tr>
+          <tr><td><b>H8 + β2</b> · β2 = 0,999 nel cooldown</td><td><span class="pill">target raggiunto (ramo)</span></td><td>Finale 3,0032 (−0,0054 rispetto a H8). Target superato all'update 18.000. Manca la run di conferma completa.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Nota: stamattina H4 era stata segnata per errore come "scartata"; è stata ripristinata. Era solo non verificabile sulla 3070 Ti.</p>
+  </section>
+
+  <section>
+    <h2>Cosa abbiamo imparato sulla 3090</h2>
+    <ul>
+      <li><b>La reference si riproduce:</b> pilot da 300 update a ≈85,3k tok/s, contro ≈84,6k del log storico.</li>
+      <li><b>La GPU è già satura:</b> SM al 98–99%, ≈383 W su un limite di 390 W. Il tempo va quasi tutto in forward + backward (94,5%), ottimizzatore 1,7%, dati e candidati ≈0,5%. È la CPU ad aspettare la GPU.</li>
+      <li><b>C'è poco margine sui tok/s:</b> stima MFU ≈70–75% (≈53 TFLOP/s ottenuti su ≈71 TFLOP/s teorici in BF16; il picco va ancora verificato sul whitepaper NVIDIA).</li>
+      <li><b>Run identiche differiscono di ≈4%:</b> la stessa ricetta lanciata due volte ha dato 85.726 e 89.207 tok/s. Ipotesi: <code>max-autotune</code> sceglie kernel diversi a ogni compilazione a freddo. Guadagni di pochi punti percentuali non si possono dimostrare con una sola coppia di run.</li>
+      <li><b>Senza compilazione il modello non entra nei 24 GB</b> (eager va in out of memory a micro-batch 20).</li>
+    </ul>
+    <div class="box">
+      <b>Conclusione per il gruppo</b>
+      <p>La velocità (tok/s) è già quasi al massimo. La leva vera per arrivare prima al target è lo <b>schedule del learning rate</b> (quanti token servono), misurata con la CE di validazione. Per questo la run di stanotte prova le forme del cooldown.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Com'è andata la giornata</h2>
+    <p class="note">Orari italiani (i log dell'istanza sono in UTC, un'ora indietro).</p>
+    <ol class="timeline">
+      <li><span class="t">mattina</span><span>Microbenchmark H6 in locale + run end-to-end. In locale il chunked compilato velocizza il cooldown del 14,6%, ma solo con micro-batch piccoli.</span></li>
+      <li><span class="t">13:17</span><span>Preparato in locale (WSL) il corpus completo da 3B token: 6,02 GB in 59 min, validazione verificata, SHA256 salvati in <code>proposal/DATA_ultrafineweb_3b.sha256</code>.</span></li>
+      <li><span class="t">≈15:00</span><span>Scelto Vast.ai (Modal non ha la 3090). Noleggiata una RTX 3090 in California, 0,223 $/h, 24 GB, limite di potenza 390 W.</span></li>
+      <li><span class="t">15:10</span><span>Setup (fino a ≈16:50): Python 3.12 + stesse versioni della WSL (<code>2.8.0+cu128</code>, flash-attn 2.8.3.post1). Il server di PyTorch era lento: installato con <code>uv</code> in parallelo (72 min).</span></li>
+      <li><span class="t">≈17:30</span><span>Dati caricati da casa con <code>rsync</code> (29 min): Hugging Face non rispondeva dall'istanza. Byte identici (SHA256 6/6 OK).</span></li>
+      <li><span class="t">17:32</span><span>H6 sulla 3090: chiusa, negativa.</span></li>
+      <li><span class="t">17:51</span><span>H2 e CUDA graphs (microbenchmark del modello vero con token sintetici).</span></li>
+      <li><span class="t">18:18</span><span>Sessione 1: pilot da 300 update, profilo, log della GPU. Poi A/B sui CUDA graphs: falliti nel training.</span></li>
+      <li><span class="t">19:01</span><span>Lanciata la run lunga: <code>AUTO_STOP=1 bash scripts/h4_3090.sh</code>.</span></li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>File nuovi nella repo (non ancora committati)</h2>
+    <ul>
+      <li><code>proposal/VASTAI_3090.md</code>: guida passo passo per Vast.ai (chiave SSH, scelta dell'istanza, setup, dati, stop/destroy).</li>
+      <li><code>scripts/session1_3090.sh</code>: sessione di diagnosi sulla 3090.</li>
+      <li><code>scripts/h4_3090.sh</code> (con <code>AUTO_STOP=1</code>) e <code>scripts/summarize_h4.py</code>: reference + rami H4 + riassunto.</li>
+      <li><code>scripts/bench_loss.py</code>, <code>scripts/bench_compile.py</code>, <code>scripts/h2_3090.sh</code>, <code>scripts/h1_cudagraphs_3090.sh</code>: i test di H6, H2 e H1.</li>
+      <li><code>train.py</code>: nuova forma <code>--decay-shape linear-0.7</code> e una preparazione per i CUDA graphs (inerte per la ricetta). Test 13/13 OK.</li>
+      <li><code>proposal/DIARIO.md</code>, <code>PROPOSAL.md</code> e <code>PROPOSAL_IT.md</code> aggiornati (ledger, stato delle ipotesi).</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Prossimi passi</h2>
+    <ol>
+      <li><b>Run di conferma H8 + β2</b>, completa e ininterrotta da zero (≈10 h, ≈2,3 $): dà il tempo al target per la Traccia C.</li>
+      <li>Misurare il rumore tra run sulla 3090, sia sulla loss finale sia sui tok/s (≈4%), prima di credere a differenze di ≈0,001.</li>
+      <li>Decidere se tenere l'istanza ferma (<i>stop</i>: si paga solo il disco, ma si conservano checkpoint e setup) o distruggerla.</li>
+      <li>Fare commit e push del lavoro, così tutti e tre avete gli script.</li>
+    </ol>
+  </section>
+</main>

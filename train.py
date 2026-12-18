@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+# Track C primary timer: take the monotonic process-start reference before any
+# heavy import (NumPy, PyTorch, model code) so import time is included.
+import time as _time
+
+_PROCESS_START_MONOTONIC = _time.monotonic()
+_PROCESS_START_UNIX = _time.time()
+
 import argparse
 import contextlib
 from dataclasses import asdict
@@ -172,9 +179,57 @@ def parse_args():
         default=10_000_000,
         help="Warm up linearly for this many predicted tokens before holding the peak LR stable",
     )
+    p.add_argument(
+        "--decay-shape", choices=["linear", "1-sqrt", "1-square", "linear-0.7"], default="linear",
+        help="Cooldown shape from the stable LR to zero (Hägele et al. 2024; linear-0.7 from "
+             "Dremov et al. 2025); boundaries are unchanged",
+    )
+    p.add_argument(
+        "--decay-start-tokens", type=int, default=0, metavar="TOKENS",
+        help="Start the LR cooldown after this many predicted tokens instead of at the end of "
+             "stage 1 (H8: longer cooldown, Schaipp et al. 2025 / Hägele et al. 2024). Only the LR "
+             "moves earlier: data-mixture and full-softmax boundaries are unchanged; 0 = recipe",
+    )
+    p.add_argument(
+        "--batch-ramp", default="", metavar="TOKENS:SPLIT[,TOKENS:SPLIT...]",
+        help="Batch-size warmup (Merrill et al. 2025, arXiv:2505.23971): until TOKENS predicted "
+             "tokens, split each scheduled update into SPLIT optimizer updates of grad-accum/SPLIT "
+             "microbatches. Token boundaries, data order and evaluations are unchanged; off by default",
+    )
+    p.add_argument(
+        "--batch-ramp-lr", choices=["sqrt", "constant"], default="sqrt",
+        help="LR during the ramp: sqrt scales it by 1/sqrt(SPLIT) (square-root rule for "
+             "Adam-like updates); constant keeps the scheduled LR",
+    )
+    p.add_argument(
+        "--batch-ramp-beta2", choices=["fixed", "halflife"], default="fixed",
+        help="AdamW beta2 during the ramp: fixed keeps it; halflife uses beta2**(1/SPLIT) so its "
+             "half-life in tokens stays constant (Marek et al. 2025, arXiv:2507.07101, Eq. 2). "
+             "Muon and beta1 are unchanged",
+    )
     p.add_argument("--weight-decay", type=float, default=0.1)
     p.add_argument("--beta1", type=float, default=0.9)
     p.add_argument("--beta2", type=float, default=0.95)
+    p.add_argument(
+        "--cooldown-beta2", type=float, default=0.0, metavar="BETA2",
+        help="AdamW beta2 from the LR cooldown start on (Dremov et al. 2025, arXiv:2508.01483 "
+             "Sec. 6.2: higher beta2 in the cooldown helps). Affects only the auxiliary AdamW "
+             "group, not Muon. Keep 1 - BETA2**(update) ~ 1 at the cooldown start (e.g. 0.999) so "
+             "AdamW's bias correction does not jump; 0 = recipe (beta2 unchanged)",
+    )
+    p.add_argument(
+        "--cautious-weight-decay", action="store_true",
+        help="H14 (Chen et al., arXiv:2510.12402): apply Muon weight decay only where the update "
+             "and the weight share a sign. No new parameters or hyperparameters; AdamW has decay 0 "
+             "and is unchanged. Cannot be toggled on resume; off = recipe",
+    )
+    p.add_argument(
+        "--normuon", action="store_true",
+        help="H16 NorMuon (Li et al., arXiv:2510.05491): after Newton-Schulz, normalize each row "
+             "(output neuron) of the Muon update by an EMA (beta2 0.95) of its mean square, then "
+             "rescale to RMS 0.2. Adds one FP32 scalar per row to the optimizer state; model "
+             "parameters unchanged. Cannot be toggled on resume; off = recipe",
+    )
     p.add_argument("--grad-clip", type=float, default=1.0)
 
     p.add_argument("--eval-interval", type=int, default=250)
@@ -215,12 +270,36 @@ def parse_args():
         default="max-autotune-no-cudagraphs",
     )
     p.add_argument("--grad-checkpointing", action="store_true")
+    p.add_argument(
+        "--value-residual", action="store_true",
+        help="H15, value residual learning (Zhou et al., arXiv:2410.17897): layers 2..N mix "
+             "their attention values with layer 1's values using two learnable scalars per "
+             "layer (+34 params). Architecture change: fixed for the whole run, cannot be "
+             "toggled on resume. Off = recipe",
+    )
     p.add_argument("--ce-chunk-size", type=int, default=2048)
     p.add_argument("--device", default="auto", help="auto, cuda, mps, cpu, cuda:0, ...")
     p.add_argument("--dtype", choices=["auto", "bf16", "fp16", "fp32"], default="auto")
 
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--resume", type=Path, default=None)
+
+    # Track C instrumentation (see proposal/INSTRUMENTATION.md). Defaults keep the
+    # historical behaviour; scripts/train.sh enables the target checkpoint.
+    p.add_argument(
+        "--target-loss", type=float, default=None,
+        help="Save target.pt at the first scheduled validation with full-vocabulary CE <= this value",
+    )
+    p.add_argument("--stop-at-target", action="store_true",
+                   help="Exit after the target checkpoint is saved (skips the final checkpoint)")
+    p.add_argument("--stop-after-steps", type=int, default=0,
+                   help="Bounded pilot: exit after this many updates in this process (0 = off)")
+    p.add_argument("--phase-timing", action="store_true",
+                   help="Pilot only: synchronize CUDA around each phase and log per-phase seconds; "
+                        "the added synchronizations change throughput")
+    p.add_argument("--profile-steps", default=None, metavar="START:COUNT",
+                   help="Pilot only: torch.profiler trace for COUNT updates starting START updates "
+                        "after this process's first update")
     return p.parse_args()
 
 
@@ -261,11 +340,38 @@ def make_optimizer(model: nn.Module, args, device: torch.device):
         weight_decay=args.weight_decay, betas=(args.beta1, args.beta2),
         momentum=args.muon_momentum, ns_steps=args.muon_ns_steps,
         compile_ns=args.compile and device.type == "cuda",
+        cautious_weight_decay=args.cautious_weight_decay,
+        normuon=args.normuon,
     )
     for group in opt.param_groups:
         print(f"optimizer {group['kind']}: {sum(p.numel() for p in group['params']):,} "
-              f"parameters; peak_lr={group['initial_lr']}; decay={group['weight_decay']}")
+              f"parameters; peak_lr={group['initial_lr']}; decay={group['weight_decay']}"
+              + (" (cautious)" if group.get("cautious_weight_decay") else "")
+              + ("; NorMuon per-neuron normalization (beta2 0.95)" if group.get("normuon") else ""))
     return opt
+
+
+DECAY_SHAPES = ("linear", "1-sqrt", "1-square", "linear-0.7")
+
+
+def decay_factor(frac: float, shape: str = "linear") -> float:
+    """Cooldown multiplier for progress ``frac`` in [0, 1]: 1 at the start, 0 at the end.
+
+    ``1-sqrt`` and ``1-square`` follow Hägele et al. (2024, arXiv:2405.18392v3, Sec. 3.2 and
+    App. B.1): 1 - x**0.5 drops the LR early in the cooldown, 1 - x**2 keeps it high longer.
+    ``linear-0.7`` is the "lowered linear 0.7" of Dremov et al. (2025, arXiv:2508.01483v1,
+    Sec. 4.1, Fig. 5-7): linear from 0.7 x the stable LR to zero, i.e. an immediate 30% drop at
+    the cooldown start.
+    """
+    if shape == "linear":
+        return 1.0 - frac
+    if shape == "1-sqrt":
+        return 1.0 - math.sqrt(frac)
+    if shape == "1-square":
+        return 1.0 - frac * frac
+    if shape == "linear-0.7":
+        return 0.7 * (1.0 - frac)
+    raise ValueError(f"unknown decay shape {shape!r}; choose from {DECAY_SHAPES}")
 
 
 def wsd_lr(
@@ -274,8 +380,9 @@ def wsd_lr(
     stage1_steps: int,
     base_lr: float,
     warmup_steps: int,
+    decay_shape: str = "linear",
 ) -> float:
-    """Warmup -> Stable -> linear Decay to zero."""
+    """Warmup -> Stable -> Decay to zero (linear by default; see decay_factor)."""
     warmup_steps = max(1, int(warmup_steps))
 
     if step < warmup_steps:
@@ -290,7 +397,157 @@ def wsd_lr(
     if decay_steps == 1:
         return 0.0
     frac = min(1.0, decay_index / (decay_steps - 1))
-    return base_lr * (1.0 - frac)
+    return base_lr * decay_factor(frac, decay_shape)
+
+
+def parse_batch_ramp(spec: str) -> list[tuple[int, int]]:
+    """Parse ``TOKENS:SPLIT,...``; ends strictly increase and splits strictly decrease (> 1)."""
+    if not spec.strip():
+        return []
+    segments = []
+    for part in spec.split(","):
+        try:
+            tokens_text, split_text = part.strip().split(":")
+            tokens, split = int(tokens_text.replace("_", "")), int(split_text)
+        except ValueError:
+            raise ValueError(f"--batch-ramp segment {part!r} must look like TOKENS:SPLIT") from None
+        if tokens <= 0 or split < 2:
+            raise ValueError("--batch-ramp needs TOKENS > 0 and SPLIT >= 2")
+        if segments and (tokens <= segments[-1][0] or split >= segments[-1][1]):
+            raise ValueError("--batch-ramp ends must increase and splits must decrease (batch only grows)")
+        segments.append((tokens, split))
+    return segments
+
+
+def resolve_batch_ramp(segments, tokens_per_step: int, grad_accum: int,
+                       last_allowed_step: int) -> list[list[int]]:
+    """Map token ends to scheduled-update ends (rounded up, like warmup) as [[end_step, split], ...]."""
+    resolved = []
+    for tokens, split in segments:
+        if grad_accum % split:
+            raise ValueError(f"--batch-ramp split {split} must divide --grad-accum {grad_accum}")
+        end_step = math.ceil(tokens / tokens_per_step)
+        if resolved and end_step <= resolved[-1][0]:
+            raise ValueError("--batch-ramp segments collapse to the same update; space them further apart")
+        resolved.append([end_step, split])
+    if resolved and resolved[-1][0] > last_allowed_step:
+        raise ValueError("--batch-ramp must end before the data mixture starts")
+    return resolved
+
+
+def batch_split(step: int, resolved) -> int:
+    """Optimizer updates inside scheduled update ``step`` (1 outside the ramp)."""
+    for end_step, split in resolved:
+        if step < end_step:
+            return split
+    return 1
+
+
+def batch_ramp_lr_scale(split: int, rule: str) -> float:
+    return 1.0 if split == 1 or rule == "constant" else 1.0 / math.sqrt(split)
+
+
+def resolve_decay_start(decay_start_tokens: int, tokens_per_step: int, warmup_steps: int,
+                        stage1_steps: int) -> int:
+    """First update of the LR cooldown: stage 1's end by default, or earlier (never later)."""
+    if not decay_start_tokens:
+        return stage1_steps
+    start = decay_start_tokens // tokens_per_step
+    if not warmup_steps < start <= stage1_steps:
+        raise ValueError(
+            f"--decay-start-tokens must fall after the warmup ({warmup_steps:,} updates) and at or "
+            f"before the end of stage 1 ({stage1_steps:,} updates); got update {start:,}"
+        )
+    return start
+
+
+def check_decay_start_resume(checkpoint_start: int, current_start: int, start_step: int) -> None:
+    """Moving the cooldown start EARLIER is allowed only as a branch exactly at the new start.
+
+    Before that update both schedules are identical (warmup + constant LR). Any other resume
+    would silently mix two LR schedules in one run.
+    """
+    if checkpoint_start == current_start:
+        return
+    if current_start < checkpoint_start and start_step == current_start:
+        print(f"cooldown branch: LR decay starts at update {current_start + 1:,} "
+              f"(checkpoint schedule: {checkpoint_start + 1:,})")
+        return
+    raise ValueError(
+        f"Resume LR-decay-start mismatch: checkpoint={checkpoint_start}, current={current_start}. "
+        f"An earlier cooldown start may only branch from the checkpoint written just before it "
+        f"(resuming at update {current_start + 1:,}; e.g. mix_start.pt for the mixture boundary)."
+    )
+
+
+def cooldown_betas(step: int, lr_decay_start: int, beta1: float, beta2: float,
+                   cooldown_beta2: float) -> tuple[float, float]:
+    """AdamW betas for scheduled update ``step``: the cooldown beta2 applies from the decay start."""
+    if cooldown_beta2 and step >= lr_decay_start:
+        return (beta1, cooldown_beta2)
+    return (beta1, beta2)
+
+
+def ramp_beta2(beta2: float, split: int, rule: str) -> float:
+    """AdamW beta2 for optimizer updates of 1/SPLIT of the scheduled batch.
+
+    ``halflife`` keeps beta2's half-life in tokens fixed: beta2 ** (B_new / B) with
+    B_new / B = 1 / SPLIT (Marek et al. 2025, arXiv:2507.07101, Eq. 2). 0.95 -> 0.9873 (split 4),
+    0.9747 (split 2), so the second-moment average still spans ~2.2M tokens at 163,840 tokens/update.
+    """
+    if rule == "fixed" or split == 1:
+        return beta2
+    return beta2 ** (1.0 / split)
+
+
+def scheduled_betas(step: int, lr_decay_start: int, beta1: float, beta2: float,
+                    cooldown_beta2: float, split: int, ramp_rule: str) -> tuple[float, float]:
+    """AdamW betas for scheduled update ``step``: cooldown beta2 first, then the ramp half-life rule."""
+    b1, b2 = cooldown_betas(step, lr_decay_start, beta1, beta2, cooldown_beta2)
+    return (b1, ramp_beta2(b2, split, ramp_rule))
+
+
+def check_batch_ramp_resume(checkpoint_schedule: dict, current_schedule: dict) -> None:
+    """The batch ramp, its LR rule and its beta2 rule must not change across a resume."""
+    saved_ramp = [list(s) for s in checkpoint_schedule.get("batch_ramp", [])]
+    # Checkpoints written before --batch-ramp-beta2 existed used a fixed beta2.
+    saved_beta2 = checkpoint_schedule.get("batch_ramp_beta2", "fixed" if saved_ramp else None)
+    if (saved_ramp != current_schedule["batch_ramp"]
+            or checkpoint_schedule.get("batch_ramp_lr") != current_schedule["batch_ramp_lr"]
+            or saved_beta2 != current_schedule["batch_ramp_beta2"]):
+        raise ValueError("Resume batch-ramp mismatch; keep --batch-ramp/--batch-ramp-lr/"
+                         "--batch-ramp-beta2 unchanged")
+
+
+def check_cooldown_beta2_resume(checkpoint_value: float, current_value: float,
+                                start_step: int, lr_decay_start: int) -> None:
+    """A different cooldown beta2 may only be chosen before the cooldown has started."""
+    if float(checkpoint_value) == float(current_value) or start_step <= lr_decay_start:
+        return
+    raise ValueError(
+        f"Resume cooldown-beta2 mismatch: checkpoint={checkpoint_value}, current={current_value}. "
+        f"It may only change when resuming at or before the cooldown start (update {lr_decay_start + 1:,})."
+    )
+
+
+def check_decay_shape_resume(checkpoint_shape: str, current_shape: str,
+                             start_step: int, stage1_steps: int) -> None:
+    """A cooldown-shape change is allowed only as a branch exactly at the cooldown start.
+
+    Before the cooldown the shape has not been used yet; any later resume must keep the
+    shape, otherwise one run would silently mix two schedules.
+    """
+    if checkpoint_shape == current_shape:
+        return
+    if start_step == stage1_steps:
+        print(f"cooldown branch: decay shape {checkpoint_shape!r} -> {current_shape!r} "
+              f"at the cooldown start (update {start_step + 1:,})")
+        return
+    raise ValueError(
+        f"Resume decay-shape mismatch: checkpoint={checkpoint_shape!r}, current={current_shape!r}. "
+        f"A different cooldown shape may only branch from the cooldown-start checkpoint "
+        f"(stage1_end.pt, resuming at update {stage1_steps + 1:,})."
+    )
 
 
 def save_checkpoint(
@@ -329,6 +586,19 @@ def save_checkpoint(
 
 def compile_training_model(raw_model: MiniPLE, mode: str) -> MiniPLE:
     return torch.compile(raw_model, mode=mode, dynamic=False)
+
+
+# torch.compile modes that capture CUDA graphs. With gradient accumulation each microbatch must
+# start a new CUDA-graph step, otherwise a replay can overwrite outputs still referenced by the
+# previous microbatch ("accessing tensor output of CUDAGraphs that has been overwritten").
+# NOTE (2026-11-28): necessary but NOT sufficient. `--compile-mode max-autotune` still fails in
+# backward with the same error ("Gradient addition node due to multiple use of tensor" at the
+# tied token embedding, model.py _decoder). Inert for the recipe (no CUDA graphs).
+CUDAGRAPH_COMPILE_MODES = frozenset({"max-autotune"})
+
+
+def uses_cudagraphs(compile_enabled: bool, mode: str) -> bool:
+    return bool(compile_enabled) and mode in CUDAGRAPH_COMPILE_MODES
 
 
 @torch.no_grad()
@@ -462,9 +732,137 @@ def restore_loader_states(state, stage1, decay_l3, decay_l2, val, sampled_builde
 
 def log_metrics(out_dir: Path, event: str, **values) -> None:
     """Append one durable, machine-readable record at existing logging points."""
-    record = {"time_unix": time.time(), "event": event, **values}
+    record = {"time_unix": time.time(), "process_elapsed_s": process_elapsed(),
+              "event": event, **values}
     with (out_dir / "metrics.jsonl").open("a") as stream:
         stream.write(json.dumps(record, allow_nan=False) + "\n")
+
+
+def process_elapsed() -> float:
+    """Monotonic seconds since this training process started (Track C primary timer)."""
+    return time.monotonic() - _PROCESS_START_MONOTONIC
+
+
+def _run_text(command: list[str]) -> str | None:
+    import subprocess
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30,
+                                cwd=Path(__file__).resolve().parent)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _package_version(name: str) -> str | None:
+    from importlib import metadata
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def collect_environment(args, device: torch.device) -> dict[str, Any]:
+    """Read-only hardware/software record required for Track C timing claims."""
+    import platform
+    env: dict[str, Any] = {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "hostname": platform.node(),
+        "cpu_count": os.cpu_count(),
+        "torch": torch.__version__,
+        "torch_cuda": torch.version.cuda,
+        "cudnn": torch.backends.cudnn.version() if torch.backends.cudnn.is_available() else None,
+        "torch_num_threads": torch.get_num_threads(),
+        "packages": {name: _package_version(name) for name in
+                     ("flash-attn", "liger-kernel", "triton", "numpy", "datasets", "tokenizers")},
+        "env": {name: os.environ.get(name) for name in
+                ("OMP_NUM_THREADS", "TORCHINDUCTOR_COMPILE_THREADS", "TORCHINDUCTOR_CACHE_DIR",
+                 "TRITON_CACHE_DIR", "CUDA_VISIBLE_DEVICES", "TORCH_LOGS",
+                 "MINIPLE_LAUNCH_UNIX", "MINIPLE_COMPILE_CACHE_STATE")},
+        "compile": {"enabled": bool(args.compile), "mode": args.compile_mode},
+        "process_start_unix": _PROCESS_START_UNIX,
+        "git_revision": _run_text(["git", "rev-parse", "HEAD"]),
+        "git_dirty_files": _run_text(["git", "status", "--porcelain", "--untracked-files=no"]),
+    }
+    if device.type == "cuda":
+        index = device.index if device.index is not None else torch.cuda.current_device()
+        props = torch.cuda.get_device_properties(index)
+        env["gpu"] = {
+            "name": props.name,
+            "uuid": str(getattr(props, "uuid", "")) or None,
+            "total_memory_gib": props.total_memory / 2**30,
+            "capability": f"{props.major}.{props.minor}",
+        }
+        # Read-only query; never changes power or clock settings.
+        env["nvidia_smi"] = _run_text([
+            "nvidia-smi", "-i", str(index),
+            "--query-gpu=uuid,driver_version,power.limit,clocks.max.sm,clocks.max.mem,"
+            "persistence_mode,temperature.gpu,compute_mode",
+            "--format=csv,noheader"])
+    return env
+
+
+def parse_profile_steps(spec: str | None) -> tuple[int, int] | None:
+    if spec is None:
+        return None
+    try:
+        start, count = (int(part) for part in spec.split(":"))
+    except ValueError:
+        raise ValueError("--profile-steps must look like START:COUNT, e.g. 100:10") from None
+    if start < 0 or count <= 0:
+        raise ValueError("--profile-steps needs START >= 0 and COUNT > 0")
+    return start, count
+
+
+def should_save_target(val_loss: float, target: float | None, already_reached: bool) -> bool:
+    """First scheduled validation at or below the target qualifies; later ones do not."""
+    return target is not None and not already_reached and val_loss <= target
+
+
+class PhaseTimer:
+    """Optional per-phase timing for pilots.
+
+    Disabled (the default) it is a no-op. With ``sync`` it synchronizes CUDA at
+    each boundary so GPU time is attributed to the phase that queued it; those
+    extra synchronizations remove CPU/GPU overlap, so use it only in pilots.
+    ``label`` adds torch.profiler record_function ranges for trace reading.
+    """
+
+    def __init__(self, device: torch.device):
+        self.device = device
+        self.sync = False
+        self.label = False
+        self.seconds: dict[str, float] = {}
+
+    @contextlib.contextmanager
+    def __call__(self, name: str):
+        if not (self.sync or self.label):
+            yield
+            return
+        ranged = (torch.profiler.record_function(name) if self.label
+                  else contextlib.nullcontext())
+        with ranged:
+            if self.sync and self.device.type == "cuda":
+                torch.cuda.synchronize()
+            start = time.perf_counter()
+            try:
+                yield
+            finally:
+                if self.sync:
+                    if self.device.type == "cuda":
+                        torch.cuda.synchronize()
+                    self.seconds[name] = self.seconds.get(name, 0.0) + time.perf_counter() - start
+
+    def pop(self) -> dict[str, float]:
+        values, self.seconds = self.seconds, {}
+        return {name: round(value, 6) for name, value in values.items()}
+
+
+def cuda_memory_gib(device: torch.device) -> dict[str, float]:
+    if device.type != "cuda":
+        return {}
+    return {"peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
+            "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30}
 
 
 def main():
@@ -478,6 +876,11 @@ def main():
                  "log_interval", "ce_chunk_size"):
         if getattr(args, name) <= 0:
             raise ValueError(f"--{name.replace('_', '-')} must be positive")
+    if args.stop_after_steps < 0:
+        raise ValueError("--stop-after-steps must be >= 0")
+    if args.stop_at_target and args.target_loss is None:
+        raise ValueError("--stop-at-target requires --target-loss")
+    profile_window = parse_profile_steps(args.profile_steps)
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     random.seed(args.seed)
@@ -512,8 +915,15 @@ def main():
         cfg = MiniPLEConfig.from_checkpoint(ckpt["model_config"])
         if cfg.vocab_size != vocab_size or cfg.max_seq_len != args.seq_len:
             raise ValueError("Resume vocabulary/context mismatch; keep data and --seq-len unchanged")
+        if cfg.value_residual != args.value_residual:
+            raise ValueError(
+                f"Resume value-residual mismatch: checkpoint={cfg.value_residual}, "
+                f"current={args.value_residual}. It is an architecture change; keep "
+                "--value-residual unchanged when resuming/branching."
+            )
     else:
-        cfg = MiniPLEConfig(vocab_size=vocab_size, max_seq_len=args.seq_len)
+        cfg = MiniPLEConfig(vocab_size=vocab_size, max_seq_len=args.seq_len,
+                            value_residual=args.value_residual)
     cfg.attn_backend = args.attn
     cfg.loss_backend = args.loss_backend
     cfg.gradient_checkpointing = args.grad_checkpointing
@@ -619,6 +1029,16 @@ def main():
             f"Warmup ({warmup_steps:,} steps / {warmup_scheduled_tokens:,} tokens) must finish before "
             f"the stable stage ends ({stage1_steps:,} steps). Reduce --warmup-tokens."
         )
+    # Ramp stays in the pure-L2 stable stage: only batch size (and its LR rule) changes.
+    batch_ramp = resolve_batch_ramp(parse_batch_ramp(args.batch_ramp), tokens_per_step,
+                                    args.grad_accum, mix_start_steps)
+    if args.batch_ramp_beta2 != "fixed" and not batch_ramp:
+        raise ValueError("--batch-ramp-beta2 halflife needs --batch-ramp")
+    # LR cooldown start (H8). Equal to stage1_steps for the recipe; data stages never move.
+    lr_decay_start = resolve_decay_start(args.decay_start_tokens, tokens_per_step,
+                                         warmup_steps, stage1_steps)
+    if args.cooldown_beta2 and not 0.0 < args.cooldown_beta2 < 1.0:
+        raise ValueError("--cooldown-beta2 must be in (0, 1); 0 disables it")
 
     schedule = {
         "data_fingerprint": data_fingerprint,
@@ -638,6 +1058,12 @@ def main():
         "warmup_steps": warmup_steps,
         "warmup_scheduled_tokens": warmup_scheduled_tokens,
         "lr": args.lr,
+        "decay_shape": args.decay_shape,
+        "lr_decay_start_steps": lr_decay_start,
+        "cooldown_beta2": args.cooldown_beta2,
+        "batch_ramp": batch_ramp,
+        "batch_ramp_lr": args.batch_ramp_lr if batch_ramp else None,
+        "batch_ramp_beta2": args.batch_ramp_beta2 if batch_ramp else None,
         "sampled_softmax": args.sampled_softmax,
         "full_softmax_at_decay": args.full_softmax_at_decay,
         "data_mix_patterns": {
@@ -657,13 +1083,26 @@ def main():
     print(f"data mix starts: step {mix_start_steps:,} after {mix_start_scheduled_tokens:,} tokens")
     print(
         f"decay:   {decay_steps:,} steps ({decay_scheduled_tokens:,} predicted tokens; "
-        f"requested {decay_tokens:,})"
+        f"requested {decay_tokens:,}; shape {args.decay_shape})"
     )
+    if lr_decay_start != stage1_steps:
+        print(f"LR cooldown starts EARLY: update {lr_decay_start + 1:,} "
+              f"({lr_decay_start * tokens_per_step:,} tokens); data and softmax boundaries unchanged")
+    if args.cooldown_beta2:
+        print(f"AdamW beta2 {args.beta2} -> {args.cooldown_beta2} from update {lr_decay_start + 1:,} "
+              f"(auxiliary AdamW only; Muon unchanged)")
     print(f"total:   {total_steps:,} steps ({total_scheduled_tokens:,} predicted tokens)")
     print(
         f"warmup:  {warmup_steps:,} steps ({warmup_scheduled_tokens:,} predicted tokens; "
         f"requested {args.warmup_tokens:,}) -> peak LR {args.lr:.2e}"
     )
+    if batch_ramp:
+        start = 0
+        for end_step, split in batch_ramp:
+            print(f"batch ramp: updates {start + 1:,}-{end_step:,} split x{split} "
+                  f"({tokens_per_step // split:,} tokens/optimizer update; LR rule {args.batch_ramp_lr}; "
+                  f"AdamW beta2 {ramp_beta2(args.beta2, split, args.batch_ramp_beta2):.4f})")
+            start = end_step
     print(f"uniform-prediction NLL baseline: log(V)={math.log(vocab_size):.4f}")
     if sampled_builder is not None:
         transitions = schedule_transitions(
@@ -682,6 +1121,18 @@ def main():
     start_step = 0
     if ckpt is not None:
         raw_model.load_state_dict(ckpt["model"])
+        # The optimizer was built with the base betas; a checkpoint written inside the cooldown
+        # (--cooldown-beta2) or the ramp (--batch-ramp-beta2 halflife) legitimately stores others.
+        saved_betas = ckpt["optimizer"].get("param_groups", [{}, {}])[1].get("betas")
+        ckpt_step = int(ckpt["step"])
+        expected_betas = scheduled_betas(ckpt_step, lr_decay_start, args.beta1, args.beta2,
+                                         args.cooldown_beta2, batch_split(ckpt_step, batch_ramp),
+                                         args.batch_ramp_beta2)
+        if saved_betas is not None and tuple(saved_betas) == expected_betas:
+            optimizer.param_groups[1]["betas"] = tuple(saved_betas)
+        if ckpt.get("schedule") is not None:
+            # Before the optimizer load, so a changed ramp gets this message, not a betas mismatch.
+            check_batch_ramp_resume(ckpt["schedule"], schedule)
         optimizer.load_state_dict(ckpt["optimizer"])
         for key in ("weight_decay", "beta1", "beta2", "grad_clip"):
             previous = ckpt.get("args", {}).get(key, getattr(args, key))
@@ -734,6 +1185,13 @@ def main():
                     f"Resume peak-LR mismatch: checkpoint={ckpt_lr}, current={schedule['lr']}. "
                     "Keep --lr unchanged when resuming/branching."
                 )
+            # Checkpoints written before these options existed used the recipe cooldown.
+            check_decay_start_resume(int(ckpt_schedule.get("lr_decay_start_steps", stage1_steps)),
+                                     lr_decay_start, int(ckpt["step"]) + 1)
+            check_cooldown_beta2_resume(ckpt_schedule.get("cooldown_beta2", 0.0), args.cooldown_beta2,
+                                        int(ckpt["step"]) + 1, lr_decay_start)
+            check_decay_shape_resume(ckpt_schedule.get("decay_shape", "linear"), args.decay_shape,
+                                     int(ckpt["step"]) + 1, lr_decay_start)
         start_step = int(ckpt["step"]) + 1
         restore_loader_states(
             ckpt.get("loader_states", {}),
@@ -760,6 +1218,8 @@ def main():
     if args.compile:
         print(f"compiling model with torch.compile(mode={args.compile_mode!r}) ...")
         model = compile_training_model(raw_model, args.compile_mode)
+    # False for the recipe (max-autotune-no-cudagraphs): its loop is unchanged.
+    cudagraph_steps = uses_cudagraphs(args.compile, args.compile_mode)
 
     if start_step > total_steps:
         raise ValueError("Checkpoint is already beyond the final update")
@@ -776,9 +1236,64 @@ def main():
                 resume=str(args.resume) if args.resume else None,
                 args={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
                 model_config=asdict(cfg), schedule=schedule)
+    log_metrics(args.out_dir, "environment", parameters=raw_model.num_parameters(),
+                **collect_environment(args, device))
+
+    target_path = args.out_dir / "target.pt"
+    target_reached = target_path.exists()
+    if args.target_loss is not None:
+        print(f"target checkpoint: {target_path} at first scheduled validation CE <= "
+              f"{args.target_loss!r}" + (" (already saved; not re-saved)" if target_reached else ""))
+    previous_validation = None
+    run_peak = {"peak_allocated_gib": 0.0, "peak_reserved_gib": 0.0}
+
+    def update_run_peak():
+        for key, value in cuda_memory_gib(device).items():
+            run_peak[key] = max(run_peak[key], value)
+
+    phases = PhaseTimer(device)
+    phases.sync = args.phase_timing
+    profiler = None
+    profile_first = profile_last = None
+    if profile_window is not None:
+        profile_first = start_step + profile_window[0]
+        profile_last = profile_first + profile_window[1] - 1
+        (args.out_dir / "profile").mkdir(exist_ok=True)
+
+    # Secondary Track C timer starts here, immediately before the first update.
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+    train_start_monotonic = time.monotonic()
+    log_metrics(args.out_dir, "train_loop_start", step=start_step,
+                setup_seconds=process_elapsed())
+
+    def train_elapsed() -> float:
+        return time.monotonic() - train_start_monotonic
+
+    def timed_save(path: Path, step: int, kind: str) -> None:
+        # Checkpoint writes count in the Track C timers; log their cost explicitly.
+        save_start = time.perf_counter()
+        with phases("checkpoint"):
+            states = all_loader_states(stage1_loader, decay_l3_loader, decay_l2_loader,
+                                       val_loader, sampled_builder)
+            save_checkpoint(path, raw_model, optimizer, step, states, args, schedule, scaler)
+        log_metrics(args.out_dir, "checkpoint_saved", step=step + 1, kind=kind,
+                    checkpoint=str(path), save_seconds=time.perf_counter() - save_start,
+                    train_elapsed_s=train_elapsed())
 
     for step in range(start_step, total_steps):
-        lr_stage = "stable" if step < stage1_steps else "decay"
+        if profile_first is not None and step == profile_first:
+            activities = [torch.profiler.ProfilerActivity.CPU]
+            if device.type == "cuda":
+                activities.append(torch.profiler.ProfilerActivity.CUDA)
+                torch.cuda.synchronize()
+            profiler = torch.profiler.profile(activities=activities, record_shapes=False,
+                                              profile_memory=False, with_stack=False)
+            profiler.start()
+            # Labels yes, extra synchronizations no: keep the real CPU/GPU overlap visible.
+            phases.label, phases.sync = True, False
+            print(f"profiler: recording updates {profile_first + 1}-{profile_last + 1}")
+        lr_stage = "stable" if step < lr_decay_start else "decay"
         if step < mix_start_steps:
             data_stage = "L2"
         elif step < stage1_steps:
@@ -795,14 +1310,22 @@ def main():
         lr_factor = wsd_lr(
             step,
             total_steps,
-            stage1_steps,
+            lr_decay_start,
             1.0,
             warmup_steps,
+            args.decay_shape,
         )
+        # Batch ramp: the scheduled update is split into `split` optimizer updates (1 = recipe).
+        split = batch_split(step, batch_ramp)
+        micro_per_update = args.grad_accum // split
+        lr_factor *= batch_ramp_lr_scale(split, args.batch_ramp_lr)
         lr = args.lr * lr_factor
         for group in optimizer.param_groups:
             group["lr"] = group.get("initial_lr", args.lr) * lr_factor
-        optimizer.record_diagnostics = (step + 1) % args.log_interval == 0 or step == start_step
+            if group.get("kind") == "adamw":
+                group["betas"] = scheduled_betas(step, lr_decay_start, args.beta1, args.beta2,
+                                                 args.cooldown_beta2, split, args.batch_ramp_beta2)
+        diagnostics_step = (step + 1) % args.log_interval == 0 or step == start_step
 
         loss_accum = torch.zeros((), device=device, dtype=torch.float32)
         requested_p = (
@@ -813,44 +1336,81 @@ def main():
             if sampled_builder is not None else 0
         )
         actual_candidate_counts = []
-        for _ in range(args.grad_accum):
+        for micro_index in range(args.grad_accum):
+            if micro_index % micro_per_update == 0:
+                # Diagnostics only on the scheduled update's last optimizer update.
+                optimizer.record_diagnostics = diagnostics_step and micro_index + micro_per_update == args.grad_accum
+            if cudagraph_steps:
+                torch.compiler.cudagraph_mark_step_begin()
             if requested_p:
-                x, y, cpu_targets = active_loader.next_batch(return_cpu_targets=True)
-                candidates_np, target_pos_np, actual_p = sampled_builder.build(
-                    requested_p, cpu_targets
-                )
+                with phases("data"):
+                    x, y, cpu_targets = active_loader.next_batch(return_cpu_targets=True)
+                with phases("candidates_cpu"):
+                    candidates_np, target_pos_np, actual_p = sampled_builder.build(
+                        requested_p, cpu_targets
+                    )
                 actual_candidate_counts.append(actual_p)
                 if candidates_np is not None:
-                    candidates = torch.from_numpy(candidates_np)
-                    target_pos = torch.from_numpy(target_pos_np)
-                    if device.type == "cuda":
-                        candidates = candidates.pin_memory()
-                        target_pos = target_pos.pin_memory()
-                    candidates = candidates.to(device, non_blocking=(device.type == "cuda"))
-                    target_pos = target_pos.to(device, non_blocking=(device.type == "cuda"))
-                    with autocast_context(device, dtype):
+                    with phases("candidates_h2d"):
+                        candidates = torch.from_numpy(candidates_np)
+                        target_pos = torch.from_numpy(target_pos_np)
+                        if device.type == "cuda":
+                            candidates = candidates.pin_memory()
+                            target_pos = target_pos.pin_memory()
+                        candidates = candidates.to(device, non_blocking=(device.type == "cuda"))
+                        target_pos = target_pos.to(device, non_blocking=(device.type == "cuda"))
+                    with phases("forward"), autocast_context(device, dtype):
                         loss = model(
                             x, y, sampled_candidates=candidates, sampled_targets=target_pos
-                        ) / args.grad_accum
+                        ) / micro_per_update
                 else:
-                    with autocast_context(device, dtype):
-                        loss = model(x, y) / args.grad_accum
+                    with phases("forward"), autocast_context(device, dtype):
+                        loss = model(x, y) / micro_per_update
             else:
-                x, y = active_loader.next_batch()
+                with phases("data"):
+                    x, y = active_loader.next_batch()
                 actual_candidate_counts.append(vocab_size)
-                with autocast_context(device, dtype):
-                    loss = model(x, y) / args.grad_accum
-            loss_accum.add_(loss.detach().float())
-            scaler.scale(loss).backward()
+                with phases("forward"), autocast_context(device, dtype):
+                    loss = model(x, y) / micro_per_update
+            with phases("backward"):
+                # Logged loss stays the mean over the whole scheduled update.
+                loss_accum.add_(loss.detach().float() if split == 1 else loss.detach().float() / split)
+                scaler.scale(loss).backward()
 
-        scaler.unscale_(optimizer)
-        grad_norm = torch.nn.utils.clip_grad_norm_(
-            raw_model.parameters(), args.grad_clip, foreach=(device.type == "cuda"),
-            error_if_nonfinite=True,
-        )
-        scaler.step(optimizer)
-        scaler.update()
-        optimizer.zero_grad(set_to_none=True)
+            if (micro_index + 1) % micro_per_update:
+                continue
+            with phases("grad_clip"):
+                scaler.unscale_(optimizer)
+                grad_norm = torch.nn.utils.clip_grad_norm_(
+                    raw_model.parameters(), args.grad_clip, foreach=(device.type == "cuda"),
+                    error_if_nonfinite=True,
+                )
+            with phases("optimizer"):
+                scaler.step(optimizer)
+                scaler.update()
+                optimizer.zero_grad(set_to_none=True)
+
+        if profiler is not None and step == profile_last:
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            profiler.stop()
+            trace = args.out_dir / "profile" / f"trace_steps_{profile_first + 1}-{profile_last + 1}.json"
+            profiler.export_chrome_trace(str(trace))
+            table = None
+            for sort_by in ("self_device_time_total", "self_cuda_time_total", "self_cpu_time_total"):
+                try:
+                    table = profiler.key_averages().table(sort_by=sort_by, row_limit=60)
+                    break
+                except (KeyError, AttributeError, ValueError):
+                    continue
+            if table is not None:
+                trace.with_suffix(".txt").write_text(table)
+            profiler = None
+            phases.label, phases.sync = False, args.phase_timing
+            phases.pop()  # profiled window is not a clean phase-timing sample
+            print(f"profiler: wrote {trace}")
+            log_metrics(args.out_dir, "profile", first_step=profile_first + 1,
+                        last_step=profile_last + 1, trace=str(trace))
 
         recent_loss.add_(loss_accum)
         recent_steps += 1
@@ -863,9 +1423,17 @@ def main():
             tok_s = window_tokens / max(elapsed, 1e-9)
             avg_loss = float((recent_loss / max(1, recent_steps)).item())
             mem = ""
+            window_memory = cuda_memory_gib(device)
             if device.type == "cuda":
                 mem = f" | peak {torch.cuda.max_memory_allocated()/2**30:.2f} GiB"
+                update_run_peak()
                 torch.cuda.reset_peak_memory_stats()
+            phase_record = {}
+            if args.phase_timing:
+                phase_seconds = phases.pop()
+                if phase_seconds:
+                    phase_record = {"phase_seconds": phase_seconds,
+                                    "phase_other_seconds": round(elapsed - sum(phase_seconds.values()), 6)}
             processed = (step + 1) * tokens_per_step
             p_min = min(actual_candidate_counts)
             p_max = max(actual_candidate_counts)
@@ -882,7 +1450,10 @@ def main():
             log_metrics(args.out_dir, "train", step=step + 1, tokens=processed,
                         stage=stage, loss=avg_loss, averaged_steps=recent_steps,
                         lr=lr, grad_norm=float(grad_norm), tokens_per_second=tok_s,
+                        batch_split=split, adamw_beta2=optimizer.param_groups[1]["betas"][1],
                         candidate_min=p_min, candidate_max=p_max,
+                        train_elapsed_s=train_elapsed(), window_seconds=elapsed,
+                        **window_memory, **phase_record,
                         **{"muon_lr": optimizer.param_groups[0]["lr"],
                            **optimizer.diagnostics()})
             recent_loss.zero_()
@@ -892,50 +1463,80 @@ def main():
 
         if (args.eval_interval > 0 and (step + 1) % args.eval_interval == 0) or step + 1 == total_steps:
             # Avoid compiling a second train/eval graph and a partial-batch graph.
-            val_loss = evaluate(raw_model, val_loader, args.eval_sequences, device, dtype)
+            eval_start = time.perf_counter()
+            with phases("validation"):
+                val_loss = evaluate(raw_model, val_loader, args.eval_sequences, device, dtype)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            eval_seconds = time.perf_counter() - eval_start
             print(f"  validation L2 loss: {val_loss:.4f} | ppl {math.exp(min(val_loss, 20)):.2f}")
-            log_metrics(args.out_dir, "validation", step=step + 1,
-                        tokens=(step + 1) * tokens_per_step, loss=val_loss,
+            update_run_peak()
+            validation_record = dict(step=step + 1, tokens=(step + 1) * tokens_per_step,
+                                     loss=val_loss)
+            log_metrics(args.out_dir, "validation", **validation_record,
                         perplexity=math.exp(min(val_loss, 20)),
-                        sequences=args.eval_sequences, full_vocabulary=True)
+                        sequences=args.eval_sequences, full_vocabulary=True,
+                        eval_seconds=eval_seconds, train_elapsed_s=train_elapsed())
+            if should_save_target(val_loss, args.target_loss, target_reached):
+                save_start = time.perf_counter()
+                with phases("checkpoint"):
+                    save_checkpoint(
+                        target_path, raw_model, optimizer, step,
+                        all_loader_states(stage1_loader, decay_l3_loader, decay_l2_loader,
+                                          val_loader, sampled_builder),
+                        args, schedule, scaler,
+                    )
+                if device.type == "cuda":
+                    torch.cuda.synchronize()
+                target_reached = True
+                # Both timers stop here: qualifying validation done and target.pt on disk.
+                print(f"  TARGET REACHED: CE {val_loss:.6f} <= {args.target_loss!r}; saved {target_path} "
+                      f"| process {process_elapsed():.1f}s | train loop {train_elapsed():.1f}s")
+                log_metrics(args.out_dir, "target_reached", **validation_record,
+                            target_loss=args.target_loss, checkpoint=str(target_path),
+                            preceding_validation=previous_validation,
+                            target_save_seconds=time.perf_counter() - save_start,
+                            train_elapsed_s=train_elapsed(), **run_peak)
+                if args.stop_at_target:
+                    log_metrics(args.out_dir, "stopped_at_target", step=step + 1,
+                                tokens=(step + 1) * tokens_per_step)
+                    print("stopping at target (--stop-at-target); final checkpoint not written")
+                    return
+            previous_validation = validation_record
 
         if step + 1 == mix_start_steps and mix_start_steps < stage1_steps:
             branch_path = args.out_dir / "mix_start.pt"
-            save_checkpoint(
-                branch_path, raw_model, optimizer, step,
-                all_loader_states(stage1_loader, decay_l3_loader, decay_l2_loader, val_loader, sampled_builder),
-                args, schedule, scaler,
-            )
+            timed_save(branch_path, step, "mix_start")
             print(f"saved data-mixture branch checkpoint: {branch_path}")
 
         # Save the learning-rate cooldown point once.
         if step + 1 == stage1_steps:
             branch_path = args.out_dir / "stage1_end.pt"
-            save_checkpoint(
-                branch_path,
-                raw_model,
-                optimizer,
-                step,
-                all_loader_states(stage1_loader, decay_l3_loader, decay_l2_loader, val_loader, sampled_builder),
-                args,
-                schedule,
-                scaler,
-            )
+            timed_save(branch_path, step, "stage1_end")
             print(f"saved common stage-1 branch checkpoint: {branch_path}")
 
         if args.save_interval > 0 and (step + 1) % args.save_interval == 0:
-            latest = args.out_dir / "latest.pt"
-            states = all_loader_states(
-                stage1_loader, decay_l3_loader, decay_l2_loader, val_loader, sampled_builder
-            )
-            save_checkpoint(latest, raw_model, optimizer, step, states, args, schedule, scaler)
+            timed_save(args.out_dir / "latest.pt", step, "latest")
 
-    states = all_loader_states(stage1_loader, decay_l3_loader, decay_l2_loader, val_loader, sampled_builder)
+        if args.stop_after_steps and step + 1 - start_step >= args.stop_after_steps:
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            update_run_peak()
+            log_metrics(args.out_dir, "stopped_early", step=step + 1,
+                        tokens=(step + 1) * tokens_per_step,
+                        updates_this_process=step + 1 - start_step,
+                        train_elapsed_s=train_elapsed(), **run_peak)
+            print(f"pilot stop after {args.stop_after_steps} updates (--stop-after-steps); "
+                  "no final checkpoint written")
+            return
+
     final_path = args.out_dir / "final_l3_mix.pt"
-    save_checkpoint(final_path, raw_model, optimizer, total_steps - 1, states, args, schedule, scaler)
+    timed_save(final_path, total_steps - 1, "final")
     print(f"saved {final_path}")
+    update_run_peak()
     log_metrics(args.out_dir, "complete", step=total_steps,
-                tokens=total_steps * tokens_per_step, checkpoint=str(final_path))
+                tokens=total_steps * tokens_per_step, checkpoint=str(final_path),
+                train_elapsed_s=train_elapsed(), **run_peak)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,334 @@
+<title>PyTorch 2 e Cramming</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: same lab-notebook reading column as the Track C plan page; one ablation chart and two comparison tables. */
+:root {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --ink: #1b2230;
+  --muted: #5a6475;
+  --line: #d9dde5;
+  --accent: #2f55d4;
+  --accent-soft: #e6ecfc;
+  --ok: #1f7a4d;
+  --ok-soft: #e3f3ea;
+  --warn: #9a5b00;
+  --warn-soft: #fbefd9;
+  --no: #a23a3a;
+  --no-soft: #f7e3e3;
+  --bar: #2f55d4;
+  --bar-ref: #7a8597;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11151c; --surface: #181e28; --ink: #e6e9ef; --muted: #9aa4b5; --line: #2b3444;
+    --accent: #7f9cff; --accent-soft: #1f2a48; --ok: #5fcf95; --ok-soft: #16302a;
+    --warn: #f0b75a; --warn-soft: #33281a; --no: #f08a8a; --no-soft: #3a2224;
+    --bar: #7f9cff; --bar-ref: #8a95a8;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11151c; --surface: #181e28; --ink: #e6e9ef; --muted: #9aa4b5; --line: #2b3444;
+  --accent: #7f9cff; --accent-soft: #1f2a48; --ok: #5fcf95; --ok-soft: #16302a;
+  --warn: #f0b75a; --warn-soft: #33281a; --no: #f08a8a; --no-soft: #3a2224;
+  --bar: #7f9cff; --bar-ref: #8a95a8;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--ink);
+  font-family: var(--font-body); font-size: 16px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+main { max-width: 760px; margin: 0 auto; padding-block: 40px 64px; display: grid; gap: 48px; }
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.2; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(1.9rem, 4.5vw, 2.6rem); font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.45rem; font-weight: 600; }
+h3 { font-size: 1.08rem; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+ul { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; max-width: 68ch; }
+section { display: grid; gap: 16px; }
+.eyebrow { font-family: var(--font-mono); font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.lede { font-size: 1.12rem; }
+.muted { color: var(--muted); }
+.small { font-size: 0.9rem; }
+code { font-family: var(--font-mono); font-size: 0.86em; background: var(--accent-soft); padding: 0.1em 0.35em; border-radius: 4px; }
+.num { font-variant-numeric: tabular-nums; }
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.header { display: grid; gap: 14px; }
+.ref { font-family: var(--font-mono); font-size: 0.82rem; color: var(--muted); }
+
+.takeaways { display: grid; gap: 12px; }
+.take {
+  display: grid; grid-template-columns: 7.5rem 1fr; gap: 4px 16px; align-items: baseline;
+  padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+}
+.take .who { font-family: var(--font-display); font-weight: 600; color: var(--accent); }
+.take p { min-width: 0; }
+@media (max-width: 560px) { .take { grid-template-columns: 1fr; } }
+
+.part { display: grid; gap: 28px; }
+.part-head { display: grid; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+
+.comp { display: grid; gap: 8px; }
+.ours {
+  display: grid; gap: 4px; padding: 10px 14px; border-radius: 8px;
+  background: var(--accent-soft); font-size: 0.95rem; max-width: 68ch;
+}
+.ours .lab { font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+
+.figure { display: grid; gap: 10px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.figure .cap { font-size: 0.86rem; color: var(--muted); }
+.bars { display: grid; gap: 7px; }
+.bar-row { display: grid; grid-template-columns: minmax(0, 13rem) 1fr 4.6rem; gap: 10px; align-items: center; font-size: 0.9rem; }
+.bar-row .name { min-width: 0; }
+.track { position: relative; height: 14px; }
+.fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--bar); border-radius: 3px; }
+.fill.ref { background: var(--bar-ref); }
+.eager { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 1.5px dashed var(--muted); }
+.bar-row .val { font-family: var(--font-mono); font-size: 0.82rem; text-align: right; font-variant-numeric: tabular-nums; }
+.bar-row.hl .name { font-weight: 600; }
+.axis { display: grid; grid-template-columns: minmax(0, 13rem) 1fr 4.6rem; gap: 10px; font-size: 0.75rem; color: var(--muted); }
+.axis .scale { position: relative; height: 1.1em; }
+.axis .scale span { position: absolute; transform: translateX(-50%); font-family: var(--font-mono); }
+@media (max-width: 560px) {
+  .bar-row, .axis { grid-template-columns: minmax(0, 8.5rem) 1fr 4rem; font-size: 0.82rem; }
+}
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+tr:last-child td { border-bottom: none; }
+th { font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+td.n { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.pill { display: inline-block; font-size: 0.78rem; font-weight: 600; padding: 1px 9px; border-radius: 999px; white-space: nowrap; }
+.pill.ok { background: var(--ok-soft); color: var(--ok); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.no { background: var(--no-soft); color: var(--no); }
+
+.twocol { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.twocol > div { min-width: 0; display: grid; gap: 8px; align-content: start; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+@media (max-width: 620px) { .twocol { grid-template-columns: 1fr; } }
+
+.limits { padding: 12px 16px; border-left: 3px solid var(--warn); background: var(--warn-soft); border-radius: 0 8px 8px 0; display: grid; gap: 6px; }
+.limits strong { color: var(--warn); }
+
+footer { display: grid; gap: 8px; font-size: 0.88rem; color: var(--muted); border-top: 1px solid var(--line); padding-top: 20px; }
+</style>
+
+<main>
+  <header class="header">
+    <div class="eyebrow">MiniPLE · Traccia C · note di lettura · 26/11/2026</div>
+    <h1>PyTorch 2 e Cramming</h1>
+    <p class="lede">I due paper rispondono a domande diverse. Cramming spiega <strong>cosa conta</strong> quando il budget è il tempo. PyTorch 2 spiega <strong>come</strong> il nostro codice diventa veloce e dove restano margini. Qui c'è solo ciò che serve alle nostre ipotesi.</p>
+  </header>
+
+  <section>
+    <h2>In tre righe</h2>
+    <div class="takeaways">
+      <div class="take">
+        <span class="who">Cramming</span>
+        <p>A tempo fisso, la qualità dipende soprattutto da <strong>quanti token si riescono a processare</strong>. Una modifica al modello aiuta se rende il calcolo più veloce a parità di parametri. Per noi: o più token/s con la stessa matematica, o un uso migliore degli stessi token (lo schedule, H4).</p>
+      </div>
+      <div class="take">
+        <span class="who">PyTorch 2</span>
+        <p><code>torch.compile</code> = Dynamo (cattura del grafo) + AOTAutograd (backward) + Inductor (kernel). Quasi tutto il guadagno viene dalla <strong>fusione</strong> dei kernel; i CUDA graphs pesano meno. Il nostro modello è dominato dalle moltiplicazioni di matrici, quindi il margine di H1 è piccolo.</p>
+      </div>
+      <div class="take">
+        <span class="who">Entrambi</span>
+        <p>Si misura prima di ottimizzare, e si giudica una modifica sul tempo alla qualità obiettivo, non sulla loss per step.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="part">
+    <div class="part-head">
+      <div class="eyebrow">Paper 1</div>
+      <h2>PyTorch 2: compilare senza perdere l'eager mode</h2>
+      <p class="ref">Ansel et al., ASPLOS 2024 · DOI 10.1145/3620665.3640366</p>
+    </div>
+
+    <p><strong>Cosa propone.</strong> Due estensioni di PyTorch, TorchDynamo e TorchInductor. Insieme danno uno speedup medio geometrico di <span class="num">2,27×</span> in inferenza e <span class="num">1,41×</span> in training su una GPU A100, su più di 180 modelli reali (TorchBench, HuggingFace, TIMM). Sono le basi di <code>torch.compile</code>, che il nostro <code>train.py</code> usa in modalità <code>max-autotune-no-cudagraphs</code>.</p>
+
+    <div class="comp">
+      <h3>TorchDynamo: cattura il grafo dal bytecode Python</h3>
+      <p>Si aggancia alla valutazione dei frame di CPython (PEP 523), legge il bytecode di ogni funzione e costruisce un grafo FX delle operazioni PyTorch. Quando incontra qualcosa che non sa tracciare fa un <strong>graph break</strong>: chiude il grafo, esegue quel pezzo in eager e riparte dopo. Ogni grafo è protetto da <strong>guard</strong>, controlli sulle assunzioni fatte (tipi, forme, stato globale): se un guard fallisce alla chiamata successiva, Dynamo <strong>ricompila</strong>.</p>
+      <div class="ours">
+        <span class="lab">Nel nostro codice</span>
+        <span>Il pilot locale ha mostrato <strong>un solo graph break</strong>, alla loss Liger (<code>model.py:454</code>, marcata <code>@torch.compiler.disable</code> di proposito). Le <strong>8 compilazioni</strong> di <code>update_bucket</code> in Muon sono guard sulle forme che falliscono, una per gruppo di matrici. Anche i picchi storici di ricompilazione (M3) sono guard: cambia la forma della loss quando cambia P del sampled softmax.</span>
+      </div>
+    </div>
+
+    <div class="comp">
+      <h3>AOTAutograd: il backward compilato in anticipo</h3>
+      <p>Esegue l'autograd su tensori "finti" (senza dati) e registra un unico grafo forward + backward. Poi lo divide in due con un algoritmo di <strong>min-cut</strong> che ottimizza la memoria: le attivazioni economiche da ricalcolare vengono ricalcolate nel backward invece di essere salvate.</p>
+      <div class="ours">
+        <span class="lab">Nel nostro codice</span>
+        <span>È il motivo per cui anche il backward è compilato e fuso. Nel pilot il backward (≈2,7 s per update) è circa il doppio del forward (≈1,45 s), come atteso per un training.</span>
+      </div>
+    </div>
+
+    <div class="comp">
+      <h3>TorchInductor: genera i kernel</h3>
+      <p>Abbassa il grafo a una rappresentazione a loop e genera codice <strong>Triton</strong> per la GPU (C++/OpenMP per la CPU). Le operazioni elementari vengono <strong>fuse</strong> in pochi kernel, così i dati non fanno avanti e indietro dalla memoria. Le moltiplicazioni di matrici vanno a cuBLAS oppure, con <code>mode="max-autotune"</code>, a template Triton scelti da un autotuner. Con <code>mode="reduce-overhead"</code> usa i <strong>CUDA graphs</strong>, che registrano e riproducono i lanci dei kernel per eliminare l'overhead della CPU.</p>
+      <div class="ours">
+        <span class="lab">Nel nostro codice</span>
+        <span>Nel profiler del pilot si vedono i kernel generati (<code>triton_poi_fused_…</code>, <code>triton_red_fused_…</code>), ma il <strong>64% del tempo GPU</strong> è in <code>aten::mm</code>, cioè moltiplicazioni di matrici fatte da librerie. Per i CUDA graphs bisognerebbe passare da <code>max-autotune-no-cudagraphs</code> a <code>max-autotune</code>: è H1.</span>
+      </div>
+    </div>
+
+    <div class="comp">
+      <h3>Forme dinamiche</h3>
+      <p>Dynamo può trattare le dimensioni come simboli invece di specializzare il grafo su ogni forma, così cambiare batch o lunghezza non richiede una ricompilazione per ogni combinazione.</p>
+      <div class="ours">
+        <span class="lab">Nel nostro codice</span>
+        <span>Usiamo <code>dynamic=False</code>: ogni forma nuova ricompila. Va bene perché le forme sono poche e fisse (P = 10.240, 14.336, vocabolario completo). È anche uno dei motivi per cui abbiamo scartato il sequence-length warmup: ogni nuova lunghezza costerebbe una ricompilazione.</span>
+      </div>
+    </div>
+
+    <div class="figure" role="figure" aria-labelledby="abl-cap">
+      <h3>Da dove arriva lo speedup in training</h3>
+      <div class="bars">
+        <div class="bar-row hl"><span class="name">Tutte le ottimizzazioni</span><span class="track"><span class="fill ref" style="width: 96.7%"></span><span class="eager" style="left: 66.7%"></span></span><span class="val">1,45×</span></div>
+        <div class="bar-row"><span class="name">senza template matmul (max-autotune)</span><span class="track"><span class="fill" style="width: 94.0%"></span><span class="eager" style="left: 66.7%"></span></span><span class="val">1,41×</span></div>
+        <div class="bar-row"><span class="name">senza CUDA graphs</span><span class="track"><span class="fill" style="width: 91.3%"></span><span class="eager" style="left: 66.7%"></span></span><span class="val">1,37×</span></div>
+        <div class="bar-row"><span class="name">senza inlining</span><span class="track"><span class="fill" style="width: 87.3%"></span><span class="eager" style="left: 66.7%"></span></span><span class="val">1,31×</span></div>
+        <div class="bar-row"><span class="name">senza riordino loop/layout</span><span class="track"><span class="fill" style="width: 85.3%"></span><span class="eager" style="left: 66.7%"></span></span><span class="val">1,28×</span></div>
+        <div class="bar-row"><span class="name">senza fusione</span><span class="track"><span class="fill" style="width: 84.7%"></span><span class="eager" style="left: 66.7%"></span></span><span class="val">1,27×</span></div>
+        <div class="bar-row hl"><span class="name">senza fusione né inlining</span><span class="track"><span class="fill" style="width: 39.3%"></span><span class="eager" style="left: 66.7%"></span></span><span class="val">0,59×</span></div>
+        <div class="axis" aria-hidden="true"><span></span><span class="scale"><span style="left: 0%">0</span><span style="left: 33.3%">0,5×</span><span style="left: 66.7%">1× eager</span></span><span></span></div>
+      </div>
+      <p class="cap" id="abl-cap">Tabella 4 del paper: speedup medio geometrico rispetto a PyTorch eager, in training, sui modelli HuggingFace in float16, su A100, togliendo un'ottimizzazione alla volta. La linea tratteggiata è l'eager (1×). Togliere i CUDA graphs costa 0,08; togliere fusione e inlining insieme porta sotto l'eager.</p>
+    </div>
+
+    <div class="comp">
+      <h3>Cosa significa per noi</h3>
+      <ul>
+        <li><strong>H1 (CUDA graphs) va ridimensionata.</strong> Nei loro modelli i CUDA graphs valgono −0,08 su 1,45×. Il guadagno è grande quando la CPU non riesce a lanciare i kernel abbastanza in fretta; noi abbiamo un microbatch grande e kernel lunghi. Il pilot conferma: nessun graph break dentro i layer.</li>
+        <li><strong>H2 (max-autotune contro default) si gioca su poco.</strong> I template matmul valgono −0,04 nella loro media. In più, i loro tempi <em>escludono</em> il riscaldamento (3 iterazioni scartate), mentre il nostro timer include compilazione e autotuning. Va misurato sulla 3090.</li>
+        <li><strong>La fusione l'abbiamo già.</strong> È il grosso dello speedup, e lo otteniamo già compilando. Quello che resta da ottimizzare sono le moltiplicazioni di matrici, che non sono di Inductor.</li>
+        <li><strong>Il metodo di misura è un modello da copiare:</strong> ripetizioni multiple, riscaldamento separato, ablazione togliendo un pezzo alla volta.</li>
+      </ul>
+      <div class="limits small">
+        <strong>Limiti del confronto</strong>
+        <span>Le loro misure di training sono un passo forward + backward <em>senza optimizer</em>, su A100, come media su molti modelli diversi. Non predicono il nostro numero: dicono solo dove guardare.</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="part">
+    <div class="part-head">
+      <div class="eyebrow">Paper 2</div>
+      <h2>Cramming: un modello linguistico su una GPU in un giorno</h2>
+      <p class="ref">Geiping &amp; Goldstein, ICML 2023 · arXiv:2212.14034 v1</p>
+    </div>
+
+    <p><strong>Cosa fanno.</strong> Addestrano da zero un modello tipo BERT (masked language modeling) su <strong>una sola GPU per 24 ore</strong> (RTX 2080 Ti, A4000, A6000) e cercano di avvicinarsi al BERT-base originale. Dal budget escludono download e preprocessing (costruzione del tokenizer, tokenizzazione, filtraggio) e il finetuning su GLUE. Sequenze di 128 token; tokenizer WordPiece con vocabolario di <strong>32.768</strong> token, la stessa dimensione del nostro.</p>
+
+    <div class="comp">
+      <h3>La tesi centrale</h3>
+      <p>Nel regime a poco calcolo, l'efficienza per token dipende molto dalla <strong>dimensione</strong> del modello e quasi per niente dal <strong>tipo</strong> di transformer: architetture diverse arrivano a una loss MLM finale simile (≈1,9). I modelli più piccoli imparano meno per step ma ne fanno di più nel tempo dato. Ne segue che conviene cercare modifiche che <strong>accelerano il calcolo del gradiente a parità di parametri</strong>; per il resto le leggi di scala fanno da barriera.</p>
+      <div class="ours">
+        <span class="lab">Per noi</span>
+        <span>È esattamente la logica della Traccia C, che misura il tempo reale fino a una qualità fissata. Un'idea va giudicata sul tempo al target: più token/s che peggiorano la convergenza non contano.</span>
+      </div>
+    </div>
+
+    <div class="twocol">
+      <div>
+        <h3>Cosa hanno tenuto</h3>
+        <ul class="small">
+          <li>niente bias nei layer lineari e in QKV</li>
+          <li>pre-norm (stabile, permette LR più alti)</li>
+          <li>FFN con gated linear unit</li>
+          <li>norm finale, testa senza non-linearità</li>
+          <li>loss solo sui token mascherati</li>
+          <li>dropout spento in pretraining</li>
+          <li>mixed precision; FlashAttention solo dopo aver scelto l'architettura</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Cosa non ha aiutato</h3>
+        <ul class="small">
+          <li>attenzioni "efficienti": a 128 token l'attenzione costa già poco</li>
+          <li>rotary embeddings: piccolo guadagno, annullato dalla lentezza</li>
+          <li>funnel, modelli profondi e stretti, layer ricorrenti</li>
+          <li>layer dropping, token dropping</li>
+          <li>curricula sulla lunghezza delle sequenze</li>
+          <li>optimizer diversi da Adam</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="comp">
+      <h3>Il training</h3>
+      <ul>
+        <li>Adam (β₂ = 0,98, weight decay 0,01), gradient clipping a 0,5.</li>
+        <li>LR <strong>one-cycle</strong> con picco 10⁻³, <strong>legato al budget di tempo</strong>: scende a zero quando il budget finisce.</li>
+        <li>Batch finale di circa 4.096 sequenze, con un aumento lineare durante il training (piccolo beneficio).</li>
+      </ul>
+    </div>
+
+    <div class="comp">
+      <h3>Risultati</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Modello (GLUE dev)</th><th>Punteggio</th></tr></thead>
+          <tbody>
+            <tr><td>BERT-base completo (riferimento)</td><td class="n">80,9</td></tr>
+            <tr><td>Crammed BERT, 1 giorno su A6000</td><td class="n">78,6</td></tr>
+            <tr><td>Crammed BERT, 1 giorno su RTX 2080 Ti</td><td class="n">78,3</td></tr>
+            <tr><td>Ricetta BERT originale, 1 giorno</td><td class="n">≈52</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="small muted">Nell'ablazione su A6000 (punteggio pieno 78,6), tornare all'architettura originale porta a 27,7, al training originale 50,2, ai dati originali 77,3. Gli autori attribuiscono circa 2 punti all'architettura, 1 ai dati e 0,5 al training.</p>
+    </div>
+
+    <div class="comp">
+      <h3>Cosa significa per noi</h3>
+      <ul>
+        <li><strong>MiniPLE ha già molte delle loro scelte.</strong> In <code>model.py</code>: layer lineari senza bias, RMSNorm prima di attenzione e MLP (pre-norm), norm finale, dropout a 0. Le idee "facili" di Cramming sono già prese.</li>
+        <li><strong>Lo schedule legato al budget conta</strong> (H4). Il loro LR scende a zero quando finisce il tempo; il nostro WSD scende a zero nell'ultimo 30% dei token. H4 cambia la forma di quella discesa per far calare la loss prima.</li>
+        <li><strong>Le nostre idee scartate coincidono con le loro.</strong> Kernel di attenzione (da noi l'attenzione è il 7–8% del calcolo), curricula sulla lunghezza, optimizer alternativi.</li>
+        <li><strong>Stessa regola sul preprocessing.</strong> Anche noi escludiamo la preparazione dei dati dai timer e la riportiamo a parte.</li>
+        <li><strong>Lezione di metodo:</strong> loro accendono FlashAttention solo dopo aver scelto l'architettura, per non confondere effetti di velocità e di modello. Noi testiamo un cambiamento alla volta.</li>
+      </ul>
+      <div class="limits small">
+        <strong>Limiti del confronto</strong>
+        <span>Cramming studia un encoder MLM con sequenze da 128 e misura la qualità su GLUE dopo finetuning; noi addestriamo un decoder causale con contesto 2048 e misuriamo la cross-entropy di validazione. Le loro conclusioni su rotary e attenzione dipendono dalle sequenze corte.</span>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Quindi, per il nostro piano</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Idea</th><th>Cosa dicono i paper</th><th>Stato</th></tr></thead>
+        <tbody>
+          <tr><td>H1 · CUDA graphs</td><td>PyTorch 2: −0,08 su 1,45× in training; contano quando l'overhead della CPU domina.</td><td><span class="pill warn">ridimensionata</span></td></tr>
+          <tr><td>H2 · compile mode</td><td>PyTorch 2: template max-autotune −0,04; i loro tempi escludono la compilazione, i nostri no.</td><td><span class="pill warn">da misurare</span></td></tr>
+          <tr><td>H4 · cooldown 1−√</td><td>Cramming: lo schedule legato al budget conta.</td><td><span class="pill ok">principale attesa</span></td></tr>
+          <tr><td>Kernel di attenzione</td><td>Cramming: le attenzioni efficienti non aiutano quando l'attenzione costa poco.</td><td><span class="pill no">scartata</span></td></tr>
+          <tr><td>Curricula sulla lunghezza</td><td>Cramming: nessun guadagno. PyTorch 2: con forme statiche ogni lunghezza ricompila.</td><td><span class="pill no">scartata</span></td></tr>
+          <tr><td>Batch più grande</td><td>Cramming: l'aumento del batch dà solo un piccolo beneficio.</td><td><span class="pill no">scartata</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <span><strong>Fonti.</strong> PyTorch 2: <a href="https://docs.pytorch.org/assets/pytorch2-2.pdf" target="_blank" rel="noopener">PDF su pytorch.org</a> (letto dal PDF; Tabella 4 e Sez. 3–6). Cramming: <a href="https://arxiv.org/abs/2212.14034" target="_blank" rel="noopener">arXiv:2212.14034</a> (v1, letto dalla versione HTML di arXiv; Tabelle 3 e 5, Sez. 2–5).</span>
+    <span>I numeri del pilot locale vengono da una RTX 3070 Ti con micro-batch 2: indicano dove guardare, non sono risultati sulla 3090. Il piano completo è nella pagina "MiniPLE Traccia C".</span>
+  </footer>
+</main>

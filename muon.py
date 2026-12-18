@@ -28,17 +28,43 @@ def orthogonalize(matrix: torch.Tensor, steps: int) -> torch.Tensor:
     return x.mT if transpose else x
 
 
-def update_bucket(weights, gradients, buffers, lr, beta, weight_decay, ns_steps):
+NORMUON_BETA2 = 0.95
+NORMUON_EPS = 1e-8
+
+
+def update_bucket(weights, gradients, buffers, lr, beta, weight_decay, ns_steps,
+                  cautious=False, second_moments=None):
     """One compiled region for momentum, batched NS, decay and weight updates.
 
     Lists contain disjoint logical matrix views of a single shape. Parameters
     and FP32 momentum remain in their original storage for v1 checkpoints.
+    cautious=True (H14, Chen et al., arXiv:2510.12402) decays only coordinates
+    where the update u (applied as x -= lr*scale*u) and the weight x share a sign:
+    x <- x - lr*(scale*u + wd*1[u*x >= 0]*x).
+    second_moments (H16 NorMuon, Li et al., arXiv:2510.05491, Algorithm 1): one
+    FP32 vector per matrix view (one entry per row/output neuron). After NS,
+    v <- b2*v + (1-b2)*mean_cols(O*O); O_hat = O / (sqrt(v) + eps); the update is
+    rescaled to RMS 0.2 per matrix (eta_hat = 0.2*eta*sqrt(mn)/||O_hat||_F). No
+    bias correction, as in the paper. The returned tensor is divided by the
+    Moonlight scale so the optimizer's update-RMS diagnostic stays comparable.
     """
     torch._foreach_lerp_(buffers, gradients, 1.0 - beta)
     directions = torch.stack(torch._foreach_lerp(gradients, buffers, beta))
     updates = orthogonalize(directions, ns_steps)
     scale = 0.2 * math.sqrt(max(weights[0].shape))
-    torch._foreach_mul_(weights, 1.0 - lr * weight_decay)
+    if second_moments is not None:
+        o = updates.float()
+        torch._foreach_lerp_(second_moments, list(o.square().mean(dim=-1).unbind(0)),
+                             1.0 - NORMUON_BETA2)
+        o = o / (torch.stack(second_moments).sqrt().unsqueeze(-1) + NORMUON_EPS)
+        rms = o.square().mean(dim=(-2, -1), keepdim=True).sqrt().clamp_min(1e-12)
+        updates = o * (0.2 / scale) / rms  # scale * updates has RMS 0.2 per matrix
+    if cautious:
+        agree = (updates.float() * torch.stack(weights)) >= 0
+        factors = 1.0 - (lr * weight_decay) * agree.float()
+        torch._foreach_mul_(weights, list(factors.unbind(0)))
+    else:
+        torch._foreach_mul_(weights, 1.0 - lr * weight_decay)
     deltas = updates.float() * (-lr * scale)
     torch._foreach_add_(weights, list(deltas.unbind(0)))
     return updates
@@ -50,7 +76,8 @@ class MuonAdamW(torch.optim.Optimizer):
     def __init__(self, model: nn.Module, *, lr: float, muon_lr: float,
                  weight_decay: float, betas: tuple[float, float],
                  momentum: float = 0.95, ns_steps: int = 5,
-                 compile_ns: bool = False):
+                 compile_ns: bool = False, cautious_weight_decay: bool = False,
+                 normuon: bool = False):
         if lr <= 0 or muon_lr <= 0 or weight_decay < 0:
             raise ValueError("Learning rates must be positive and weight decay nonnegative")
         if not 0 <= momentum < 1 or ns_steps < 1:
@@ -94,6 +121,9 @@ class MuonAdamW(torch.optim.Optimizer):
                  shapes=[list(p.shape) for p in hidden], lr=muon_lr,
                  initial_lr=muon_lr, weight_decay=weight_decay,
                  momentum=momentum, ns_steps=ns_steps, nesterov=True,
+                 cautious_weight_decay=bool(cautious_weight_decay),
+                 normuon=bool(normuon), normuon_beta2=NORMUON_BETA2 if normuon else None,
+                 normuon_eps=NORMUON_EPS if normuon else None,
                  ns_coefficients=(3.4445, -4.7750, 2.0315), ns_eps=1e-7,
                  scaling="moonlight_0.2_sqrt_max", kind="muon"),
             dict(params=auxiliary, param_names=aux_names,
@@ -148,6 +178,9 @@ class MuonAdamW(torch.optim.Optimizer):
             state = self.state[p]
             if not state:
                 state["momentum_buffer"] = torch.zeros_like(p)
+            if group["normuon"] and "neuron_second_moment" not in state:
+                state["neuron_second_moment"] = torch.zeros(p.shape[0], device=p.device,
+                                                            dtype=torch.float32)
         for bucket in self._buckets:
             active = [(p, start, rows) for p, start, rows in bucket if p.grad is not None]
             if not active:
@@ -156,11 +189,14 @@ class MuonAdamW(torch.optim.Optimizer):
             gradients = [p.grad.narrow(0, start, rows) for p, start, rows in active]
             buffers = [self.state[p]["momentum_buffer"].narrow(0, start, rows)
                        for p, start, rows in active]
+            moments = ([self.state[p]["neuron_second_moment"].narrow(0, start, rows)
+                        for p, start, rows in active] if group["normuon"] else None)
             # Optional unused parameters must not create new compiled list-length
             # specializations or receive momentum/weight-decay updates.
             kernel = self._update_bucket if len(active) == len(bucket) else update_bucket
             updates = kernel(weights, gradients, buffers, self._lr,
-                             group["momentum"], group["weight_decay"], group["ns_steps"])
+                             group["momentum"], group["weight_decay"], group["ns_steps"],
+                             group["cautious_weight_decay"], moments)
             if self.record_diagnostics:
                 scale = 0.2 * math.sqrt(max(weights[0].shape))
                 update_squares.append(updates.float().square().sum() * scale**2)
@@ -197,6 +233,20 @@ class MuonAdamW(torch.optim.Optimizer):
                 "momentum", "ns_steps", "nesterov", "scaling", "betas", "eps",
                 "ns_coefficients", "ns_eps")
         for saved, current in zip(groups, self.param_groups):
+            # Checkpoints written before H14 existed used plain weight decay.
+            if current["kind"] == "muon":
+                saved.setdefault("cautious_weight_decay", False)
+                for key, default in (("normuon", False), ("normuon_beta2", None), ("normuon_eps", None)):
+                    saved.setdefault(key, default)
+                    if saved[key] != current[key]:
+                        raise ValueError(
+                            f"Muon checkpoint mismatch for {key}: checkpoint={saved[key]}, "
+                            f"current={current[key]}. Keep --normuon unchanged when resuming/branching.")
+                if saved["cautious_weight_decay"] != current["cautious_weight_decay"]:
+                    raise ValueError(
+                        "Muon checkpoint mismatch for cautious_weight_decay: checkpoint="
+                        f"{saved['cautious_weight_decay']}, current={current['cautious_weight_decay']}. "
+                        "Keep --cautious-weight-decay unchanged when resuming/branching.")
             for key in keys:
                 if saved.get(key) != current.get(key):
                     raise ValueError(f"Muon checkpoint mismatch for {key}")

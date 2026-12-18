@@ -10,6 +10,21 @@ stage1_tokens="${STAGE1_TOKENS:-2100000000}"
 decay_tokens="${DECAY_TOKENS:-900000000}"
 mix_start_tokens="${MIX_START_TOKENS:-1500000000}"
 warmup_tokens="${WARMUP_TOKENS:-10000000}"
+# Track C instrumentation (proposal/INSTRUMENTATION.md). Use the same values for the
+# matched reference and the candidate.
+#   TARGET_LOSS      first scheduled validation at/below it saves target.pt; set TARGET_LOSS= to disable
+#   EXTRA_TRAIN_ARGS whitespace-separated extra train.py flags (pilots: --stop-after-steps, ...)
+#   COMPILE_CACHE    "fresh" (default): per-run Inductor/Triton caches inside OUT_DIR -> cold start;
+#                    "inherit": keep the caller's TORCHINDUCTOR_CACHE_DIR/TRITON_CACHE_DIR
+target_loss="${TARGET_LOSS-3.0081611946225166}"
+extra_train_args=()
+if [[ -n "${EXTRA_TRAIN_ARGS:-}" ]]; then
+  read -r -a extra_train_args <<<"$EXTRA_TRAIN_ARGS"
+fi
+compile_cache="${COMPILE_CACHE:-fresh}"
+[[ "$compile_cache" == fresh || "$compile_cache" == inherit ]] || {
+  echo "COMPILE_CACHE must be 'fresh' or 'inherit'" >&2; exit 2; }
+export MINIPLE_LAUNCH_UNIX="$(date +%s.%N)"
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 export TORCHINDUCTOR_COMPILE_THREADS="${TORCHINDUCTOR_COMPILE_THREADS:-4}"
 export PYTHONUNBUFFERED=1
@@ -58,6 +73,20 @@ while [[ -n "$(nvidia-smi -i "$gpu_id" --query-compute-apps=pid --format=csv,noh
   echo "$(date -Is) Waiting for GPU $gpu_id" >>"$out_dir/job.log"
   sleep 60
 done
+if [[ "$compile_cache" == fresh ]]; then
+  cache_root="$(cd "$out_dir" && pwd)/compile_cache"
+  # A resumed run reuses its own cache; a fresh run starts cold by construction.
+  if [[ -n "$(ls -A "$cache_root" 2>/dev/null)" ]]; then
+    export MINIPLE_COMPILE_CACHE_STATE=warm_own_run_cache
+  else
+    export MINIPLE_COMPILE_CACHE_STATE=cold
+  fi
+  export TORCHINDUCTOR_CACHE_DIR="$cache_root/inductor"
+  export TRITON_CACHE_DIR="$cache_root/triton"
+  mkdir -p "$TORCHINDUCTOR_CACHE_DIR" "$TRITON_CACHE_DIR"
+else
+  export MINIPLE_COMPILE_CACHE_STATE=inherited_unknown
+fi
 printf '%s\n' training >"$out_dir/status"
 "$python_bin" -u train.py --data-dir "$data_dir" --out-dir "$out_dir" \
   --stage1-tokens "$stage1_tokens" --decay-tokens "$decay_tokens" \
@@ -68,5 +97,7 @@ printf '%s\n' training >"$out_dir/status"
   --sampled-softmax pr360 --full-softmax-at-decay \
   --compile --compile-mode max-autotune-no-cudagraphs \
   --log-interval 10 --eval-interval 250 --eval-sequences 128 --save-interval 1000 --seed 1337 \
+  ${target_loss:+--target-loss "$target_loss"} \
+  ${extra_train_args[@]+"${extra_train_args[@]}"} \
   "$@" 2>&1 | tee -a "$out_dir/train.log"
 printf '%s\n' complete >"$out_dir/status"
